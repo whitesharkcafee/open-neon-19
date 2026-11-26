@@ -97,6 +97,25 @@ def rename_manifest(data: bytes, old: str, new: str, classes) -> bytes:
     return struct.pack("<HHI", XML, header, header + len(pool) + len(rest)) + pool + rest
 
 
+def replace_string(data: bytes, old: str, new: str) -> bytes:
+    """A compiled manifest with the string `old` replaced by `new`."""
+    header = struct.unpack_from("<H", data, 2)[0]
+    pool_size = struct.unpack_from("<I", data, header + 4)[0]
+    found = []
+
+    def change(text):
+        if text != old:
+            return text
+        found.append(text)
+        return new
+
+    pool = rewrite_pool(data[header:header + pool_size], change)
+    if not found:
+        raise ValueError(f"the manifest has no string {old}")
+    rest = data[header + pool_size:]
+    return struct.pack("<HHI", XML, header, header + len(pool) + len(rest)) + pool + rest
+
+
 def rename_resources(data: bytes, old: str, new: str) -> bytes:
     """Rename the package in resources.arsc, so getIdentifier(.., getPackageName()) works."""
     kind, header, size = struct.unpack_from("<HHI", data)

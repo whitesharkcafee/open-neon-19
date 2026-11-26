@@ -24,6 +24,7 @@ from urllib.parse import urlsplit
 
 import look19
 from axml import rename_manifest, rename_resources, set_debuggable
+import menu_music
 
 ROOT = Path(__file__).resolve().parent.parent
 APK = ROOT / "apk" / "13" / "original.apk"
@@ -396,7 +397,7 @@ def main():
             elif info.filename == NSC:
                 data = patch_nsc(data, args.server)
             elif info.filename == "AndroidManifest.xml":
-                data = rename_manifest(data, OLD_ID, NEW_ID, classes)
+                data = menu_music.hook_manifest(rename_manifest(data, OLD_ID, NEW_ID, classes))
                 if args.debuggable:
                     data = set_debuggable(data)
             elif info.filename == "resources.arsc":
@@ -404,6 +405,8 @@ def main():
             dst.writestr(info, data)
         for name, data in replaced.items():             # files this APK did not have
             dst.writestr(name, data, zipfile.ZIP_DEFLATED)
+        dst.writestr(menu_music.dex_name(src.namelist()),
+                     menu_music.build_dex(Path(args.build_tools), args.server), zipfile.ZIP_DEFLATED)
         # Local fonts that our interface files name by file name. Not distributed.
         for font in sorted((ROOT / "fonts").glob("*.ttf")):
             for folder in ("assets", "assets/project/published/fonts"):   # 12.4, 13.0

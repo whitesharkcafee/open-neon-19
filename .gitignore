@@ -14,5 +14,8 @@ server/content/
 # third-party fonts added to local builds
 fonts/
 
+# your own music for the menu
+/music/
+
 # decompiler output: derived from EA code, never commit
 decomp/

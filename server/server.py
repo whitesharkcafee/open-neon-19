@@ -57,8 +57,27 @@ def launch_settings(game: int) -> bytes:
         return settings(game)
 
 
+# Versions whose player has got as far as the menu, where the music plays.
+in_menu = set()
+MUSIC = HERE.parent / "music" / "menu.mp3"      # your own copy; not distributed
+
+
 def create_session(game: int) -> bytes:
+    in_menu.add(game)
     return rpc.session("fm19-session")
+
+
+def music(route: str, query: dict):
+    """For the helper in the APK: whether to play, and the track. A starting game
+    says so, which takes it out of the menu again."""
+    if route == "music/state":
+        game = int(query.get("game", ["0"])[0] or 0)
+        if "start" in query:
+            in_menu.discard(game)
+        return b"1" if game in in_menu else b"0"
+    if route == "music/menu.mp3" and MUSIC.is_file():
+        return MUSIC.read_bytes()
+    return None
 
 
 HANDLERS = {"system/settings": launch_settings, "system/settings/authenticated": settings,
@@ -105,6 +124,11 @@ class Handler(BaseHTTPRequestHandler):
             body = gzip.decompress(body)
         route = route_of(self.path)
         calls, content_type, status = None, "application/json", 200
+        if route.startswith("music/"):
+            # Asked twice a second, so kept out of the request log.
+            data = music(route, parse_qs(urlsplit(self.path).query, keep_blank_values=True))
+            self.reply(200 if data is not None else 404, "application/octet-stream", data or b"")
+            return
         if route.startswith("static/"):
             f = (CONTENT / route.removeprefix("static/")).resolve()
             known = f.is_relative_to(CONTENT) and f.is_file()
@@ -134,6 +158,9 @@ class Handler(BaseHTTPRequestHandler):
             f.write(json.dumps(entry) + "\n")
         print(f"{self.command} {self.path} -> {status} {'known' if known else 'UNKNOWN'}", flush=True)
 
+        self.reply(status, content_type, reply)
+
+    def reply(self, status: int, content_type: str, reply: bytes):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(reply)))

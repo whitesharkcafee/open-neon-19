@@ -168,6 +168,15 @@ add one.
 On Waydroid, `pm clear` on 12.4.02 leaves it asking for a storage permission it
 does not declare; reinstalling (`FM19_GAME=12 tools/run.sh 60 --install`) cures it.
 
+## Menu music
+
+Put your own looping track at `music/menu.mp3` (not distributed). The game's
+music lives in audio banks that are lost, so a small Java helper
+(`tools/java/`, needs a JDK) plays this file instead, from the moment the server
+creates the player's session until the game is closed, and only while the game is
+on screen. `build_apk.py` includes it in 13.0.03; add it to a 12.4.02 APK with
+`tools/patch_apk12.py`.
+
 `content/<version>/component_TAPTOPLAY` is the login screen's button, a layout in the
 client's own XML: `<element bind-type=...>` nodes, `${...}` expressions and
 `<eval>`. Things learnt writing it:
