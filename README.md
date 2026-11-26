@@ -17,7 +17,7 @@ bring your own APK. Not affiliated with or endorsed by EA or FIFA.
 | Match engine data | **skipped** with `--skip-engine-load`; none of it is usable yet |
 | Configuration files, language and player databases | pass, mostly with empty stand-ins |
 | Loading screen | completes |
-| Login screen | **shown**; the "tap to play" prompt is not visible, tapping works |
+| Login screen | **shown**, with a recreated "tap to play" button |
 | Age gate (after the tap) | opens, but without text or most artwork |
 | Account creation or login, menus, squad | not reached |
 | Matches | blocked on engine data |
@@ -82,6 +82,9 @@ Manifest (`server/content/manifest-<crc>.db`, plain SQLite):
 * Settings `pf_manifest_url_db`, `manifest_crc` (CRC32 as a **signed** number)
   and `manifest_paths` (download base) must be set.
 * The file name must change with the content, or the client keeps its copy.
+* A client that finds the same manifest it cached last launch fails with
+  "resource download error", so the server publishes a fresh one every time
+  `system/settings` is asked for.
 
 ## What the build changes in the APK
 
@@ -95,6 +98,28 @@ Manifest (`server/content/manifest-<crc>.db`, plain SQLite):
 | `libFIFAMobileNeon.so` | only with `--skip-engine-load`: startup is told the engine's startup assets are ready |
 | `classes.dex` | Nimble director URLs point to the server |
 | `network_security_config.xml` | cleartext HTTP allowed to the server host |
+
+## Interface files and text
+
+`content/component_TAPTOPLAY` is the login screen's button, a layout in the
+client's own XML: `<element bind-type=...>` nodes, `${...}` expressions and
+`<eval>`. Things learnt writing it:
+
+* An error anywhere makes the whole component vanish without a message.
+* Run code that uses elements with `<eval phase="after">`.
+* `<anim type="direct">` takes `duration` in milliseconds, `easing` (for
+  example `quadIn`) and `end`. It starts from the target's current value, so a
+  repeating fade is a `type="script"` animation: `addAnim`, `addDelay`,
+  `addAnim`, `loop(-1, null)`.
+* `fontFace` is a font file name in the APK's assets. `.ttf` files put in
+  `fonts/` (ignored by git) are added by `build_apk.py`. The button asks for
+  `Posterama1927W04-SemiBold.ttf`; supply your own licensed copy and rebuild.
+
+Text comes from the language database: the 2019 APK's bootstrap strings, then
+`content/strings_EN_US.properties` (our own), then a newer game's bootstrap
+strings (`ref27/base.apk`). To see which keys a screen wants, run
+`gather_content.py` with `FM19_PROBE_TEXT=<file of candidate keys, one per
+line>`; keys with no text then display as themselves.
 
 ## Protocol
 

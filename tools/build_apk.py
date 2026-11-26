@@ -263,6 +263,9 @@ def main():
             elif info.filename == NSC:
                 data = patch_nsc(data, args.server)
             dst.writestr(info, data)
+        # Local fonts that our interface files name by file name. Not distributed.
+        for font in sorted((ROOT / "fonts").glob("*.ttf")):
+            dst.writestr(f"assets/{font.name}", font.read_bytes(), zipfile.ZIP_DEFLATED)
 
     bt = Path(args.build_tools)
     if not keystore.exists():

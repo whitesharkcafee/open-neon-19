@@ -16,11 +16,16 @@ import base64
 import gzip
 import json
 import re
+import sys
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import rpc
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+import make_manifest  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 RESPONSES = HERE / "responses"
@@ -29,11 +34,21 @@ DATA = HERE / "data"
 CONTENT = HERE / "content"
 
 
+publishing = threading.Lock()
+
+
 def settings() -> bytes:
     return rpc.system_settings(json.loads((DATA / "settings.json").read_text()))
 
 
-HANDLERS = {"system/settings": settings, "system/settings/authenticated": settings}
+def launch_settings() -> bytes:
+    """Asked for once per launch: hand each launch a newly published manifest."""
+    with publishing:
+        make_manifest.republish()
+        return settings()
+
+
+HANDLERS = {"system/settings": launch_settings, "system/settings/authenticated": settings}
 
 
 def route_of(path: str) -> str:
@@ -121,6 +136,8 @@ def main():
     args = ap.parse_args()
     RESPONSES.mkdir(exist_ok=True)
     print(f"listening on {args.host}:{args.port}", flush=True)
+    # The client opens many downloads at once; the default backlog of 5 drops some.
+    ThreadingHTTPServer.request_queue_size = 128
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     server.status = args.status
     server.serve_forever()

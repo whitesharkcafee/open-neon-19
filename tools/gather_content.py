@@ -12,6 +12,7 @@ Unresolved names are listed and left out of the manifest. Everything stays under
 work/ and server/content/, which git ignores.
 """
 import json
+import os
 import re
 import sqlite3
 import struct
@@ -28,8 +29,11 @@ SUFFIX = re.compile(r"_(S3TC|ETC1|ETC2|ATC|PVRTC)$")
 BUNDLED = "assets/Data/DynamicAssets/android/"
 
 
-def png(width, height, rgba):
-    raw = b"".join(b"\0" + bytes(rgba) * width for _ in range(height))
+def png(width, height, rgba, border=None):
+    """A flat RGBA image, optionally with a one pixel frame."""
+    edge = bytes(border or rgba)
+    inner = edge + bytes(rgba) * (width - 2) + edge
+    raw = b"".join(b"\0" + (edge * width if y in (0, height - 1) else inner) for y in range(height))
 
     def chunk(kind, data):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
@@ -84,11 +88,29 @@ DONOR_BUNDLED = {
 }
 
 
-def language_database(properties: bytes) -> bytes:
+def properties(data: bytes) -> dict:
+    return {key: value.replace("\\n", "\n").strip()
+            for key, value in (line.split("=", 1) for line in data.decode("utf-8-sig").splitlines()
+                               if "=" in line and not line.startswith("#"))}
+
+
+def language_database(bootstrap: bytes) -> bytes:
     """The client runs "SELECT data FROM db_<LOCALE> WHERE id = ?".
-    Filled with the strings the APK ships; other keys are simply absent."""
-    rows = [line.split("=", 1) for line in properties.decode("utf-8-sig").splitlines()
-            if "=" in line and not line.startswith("#")]
+    Later sources win: a newer game's bootstrap strings, our own (content/),
+    then the strings the 2019 APK ships. Other keys are simply absent."""
+    strings = {}
+    donor = ROOT / "ref27" / "base.apk"
+    if donor.is_file():
+        with zipfile.ZipFile(donor) as z:
+            strings.update(properties(z.read(BUNDLED + "lang_BOOTSTRAP_EN_US.properties")))
+    strings.update(properties((ROOT / "content" / "strings_EN_US.properties").read_bytes()))
+    strings.update(properties(bootstrap))
+    rows = list(strings.items())
+    # FM19_PROBE_TEXT=<strings dump>: every other key-like string displays as
+    # itself, to find out which keys a screen asks for.
+    if probe := os.environ.get("FM19_PROBE_TEXT"):
+        rows += [(k, k) for k in set(Path(probe).read_text(errors="replace").split("\n"))
+                 if k not in strings and re.fullmatch(r"[A-Za-z]\w*_\w+", k)]
     path = WORK / "language.db"
     path.unlink(missing_ok=True)
     db = sqlite3.connect(path)
@@ -187,7 +209,9 @@ def placeholder(name):
     if name != name.lower() and not re.match(r"(v\d+|fifagen3|audio|xml|lang|db|proto|component|config)_", name):
         # Invisible, so that text and real images stay readable; buttons and
         # banners get a flat colour to show where they are.
-        if "BUTTON" in name.upper() or name.startswith("taptobegin_"):
+        if name == "taptobegin_BANNER":      # yellow, as in the original
+            return png(360, 40, (243, 240, 25, 255), border=(214, 214, 34, 255))
+        if "BUTTON" in name.upper():
             return png(8, 8, (20, 40, 90, 220))
         return png(8, 8, (255, 255, 255, 40 if "SPINNER" in name else 0))
     return None
@@ -207,7 +231,7 @@ def main():
     apk = apk_sources()
     # Files written for this project (content/, in git) and local ones (work/).
     custom = {p.name: p.read_bytes() for folder in (WORK / "custom", ROOT / "content")
-              for p in folder.iterdir() if not p.name.endswith("_additions.xml")}
+              for p in folder.iterdir() if not p.name.endswith(("_additions.xml", ".properties"))}
     donor = donor_sources(names - apk.keys() - custom.keys())
     wanted, origin, missing, sources = [], {}, [], {}
     for name in sorted(names):

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write server/content/manifest.db and its CRC into server/data/settings.json.
+"""Write server/content/manifest-<crc>.db and its CRC into server/data/settings.json.
 
     make_manifest.py [names.txt]
 
@@ -41,26 +41,45 @@ def main():
     db.execute("CREATE TABLE resources (name TEXT PRIMARY KEY, src TEXT NOT NULL, "
                "length INTEGER NOT NULL, crc INTEGER NOT NULL)")
     db.executemany("INSERT INTO resources VALUES (?,?,?,?)", rows)
-    # A relaunch with a manifest the client has already cached fails to load it,
-    # so make every publication distinct.
-    db.execute("CREATE TABLE publication (stamp INTEGER)")
+    db.commit()
+    db.close()
+    crc = publish(db_path)
+    print(f"{len(rows)} resources, crc {crc}")
+
+
+def publish(draft: Path) -> int:
+    """Make a draft manifest the current one, under a name the client has not seen.
+
+    A relaunch that finds the manifest it cached last time fails with "resource
+    download error", so every publication has to be distinct.
+    """
+    db = sqlite3.connect(draft)
+    db.execute("CREATE TABLE IF NOT EXISTS publication (stamp INTEGER)")
+    db.execute("DELETE FROM publication")
     db.execute("INSERT INTO publication VALUES (?)", (time.time_ns(),))
     db.commit()
     db.close()
-    crc = zlib.crc32(db_path.read_bytes())
-    # The client recognises a manifest by file name and keeps its cached copy of a
-    # name it already has, so every version needs its own.
-    for old in CONTENT.glob("manifest*.db"):
-        old.unlink()
-    db_path = db_path.rename(CONTENT / f"manifest-{crc}.db")
+    crc = zlib.crc32(draft.read_bytes())
+    current = draft.rename(CONTENT / f"manifest-{crc}.db")
     settings = json.loads(SETTINGS.read_text())
-    base = settings["pf_static_base_url"]
-    settings["pf_manifest_url_db"] = base + db_path.name
+    settings["pf_manifest_url_db"] = settings["pf_static_base_url"] + current.name
     # The client parses this as a signed 32-bit number.
     settings["manifest_crc"] = str(crc - (1 << 32) if crc >> 31 else crc)
     SETTINGS.write_text(json.dumps(settings, indent=2) + "\n")
-    print(f"{db_path}: {len(rows)} resources, crc {crc}")
+    # Keep the previous few for a client that is still fetching one.
+    for old in sorted(CONTENT.glob("manifest-*.db"), key=lambda p: p.stat().st_mtime_ns)[:-3]:
+        old.unlink()
+    return crc
 
+
+def republish():
+    """Publish the current manifest's content again, if there is one."""
+    url = json.loads(SETTINGS.read_text()).get("pf_manifest_url_db", "")
+    current = CONTENT / url.rsplit("/", 1)[-1]
+    if current.is_file():
+        draft = CONTENT / "manifest.tmp"
+        shutil.copyfile(current, draft)
+        publish(draft)
 
 if __name__ == "__main__":
     main()

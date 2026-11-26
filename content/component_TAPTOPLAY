@@ -1,7 +1,24 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- The login view's "tap to play" prompt, written for this project. -->
-<config>
-    <view>
-        <element text="${#lang('TAP_TO_PLAY')}" fontSize="24" color="0xFFFFFF" width="360" height="40" bind-type="zinc.ui.element.Label"/>
-    </view>
-</config>
+<!-- The login view's "tap to play" prompt, written for this project from
+     screenshots of the original: a yellow button that fades out and back.
+     The font is added to local builds from fonts/ (see tools/build_apk.py). -->
+<view>
+    <element bind-type="zinc.ui.element.Container" bind-id="_button" width="360" height="40">
+        <element bind-type="zinc.ui.element.SlicedImage" image="taptobegin_BANNER" sliceLeft="4" sliceRight="4" width="360" height="40"/>
+        <element bind-type="zinc.ui.element.Label" text="${#lang('TAP_TO_PLAY')}" fontFace="Posterama1927W04-SemiBold.ttf" fontSize="18" color="0x000000" textAlignH="${~Alignment.CENTER}" textAlignV="${~Alignment.CENTER}" width="360" height="40"/>
+    </element>
+    <!-- An animation starts from the target's value at that moment, so a script
+         alternates two of them; durations are in milliseconds. The easing keeps
+         it near full strength and passes through invisible quickly. -->
+    <anim type="direct" bind-id="_out" duration="900" easing="quadIn" end='{"alpha": 0}'/>
+    <anim type="direct" bind-id="_in" duration="900" easing="quadOut" end='{"alpha": 1}'/>
+    <anim type="script" bind-id="_pulse"/>
+    <eval phase="after" expression="#_pulse.addAnim(#_out, #_button)"/>
+    <eval phase="after" expression="#_pulse.addDelay(900)"/>
+    <eval phase="after" expression="#_pulse.addAnim(#_in, #_button)"/>
+    <eval phase="after" expression="#_pulse.loop(-1, null)"/>
+    <!-- The tap is handled by the full-screen button underneath: let touches
+         pass through, or the prompt would block them while it is visible. -->
+    <eval phase="after" expression="#bindingComponent.display.mouseEnabled = false"/>
+    <eval phase="after" expression="#bindingComponent.display.mouseChildren = false"/>
+</view>
