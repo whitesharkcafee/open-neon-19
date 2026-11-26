@@ -1,0 +1,10 @@
+# EA's game files and data derived from them: never commit
+apk/
+ref27/
+work/
+
+# local output and machine-specific files
+server/logs/
+tools/build-tools.path
+*.keystore
+__pycache__/

@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""FIFA Mobile 19 private server (discovery stage).
+
+Every request is logged to server/logs/requests.jsonl. The backend call
+game/batch is decoded (see rpc.py) and each entry is answered with the bytes of
+server/responses/<path with / replaced by _>.bin, or an empty message. Other
+routes are answered from server/responses/<route>.json, or with {}. Response
+files are re-read on every request, so they can be edited live.
+"""
+import argparse
+import base64
+import gzip
+import json
+import re
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import rpc
+
+HERE = Path(__file__).resolve().parent
+RESPONSES = HERE / "responses"
+LOG = HERE / "logs" / "requests.jsonl"
+
+
+def route_of(path: str) -> str:
+    path = path.split("?", 1)[0].strip("/")
+    # Drop the filler segment added by tools/build_apk.py (a prefix of "api/fm19...").
+    path = re.sub(r"^(api/fm19(api/?)*|syndir/?)", "", path)
+    return re.sub("/+", "/", path).strip("/")
+
+
+def canned(route: str, suffix: str):
+    """Contents of the response file for a route, or None."""
+    f = RESPONSES / (route.replace("/", "_") + suffix)
+    return f.read_bytes() if route and f.resolve().parent == RESPONSES and f.is_file() else None
+
+
+def batch_reply(body: bytes, status: int):
+    batch_id, batches = rpc.parse_request(body)
+    replies, summary = [], []
+    for b in batches:
+        payload = canned(b["path"], ".bin")
+        replies.append((status, payload or b""))
+        summary.append({"path": b["path"], "payload_hex": b["payload"].hex(),
+                        "obfuscated": b["obfuscated"], "known": payload is not None})
+        print(f"  rpc #{batch_id} {b['path']} ({len(b['payload'])} bytes)", flush=True)
+    return rpc.build_response(replies), summary
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def handle_any(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length) if length else b""
+        if self.headers.get("Content-Encoding") == "gzip":
+            body = gzip.decompress(body)
+        route = route_of(self.path)
+        calls, content_type = None, "application/json"
+        if route.endswith("game/batch"):
+            reply, calls = batch_reply(body, self.server.status)
+            known, content_type = True, "application/x.binary"
+        else:
+            data = canned(route, ".json")
+            known, reply = data is not None, data if data is not None else b"{}"
+
+        entry = {"time": time.time(), "method": self.command, "path": self.path, "route": route,
+                 "known": known, "headers": dict(self.headers)}
+        if calls is not None:
+            entry["calls"] = calls
+        try:
+            entry["body"] = body.decode()
+        except UnicodeDecodeError:
+            entry["body_b64"] = base64.b64encode(body).decode()
+        LOG.parent.mkdir(exist_ok=True)
+        with LOG.open("a") as f:
+            f.write(json.dumps(entry) + "\n")
+        print(f"{self.command} {self.path} -> {'canned' if known else 'EMPTY'}", flush=True)
+
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(reply)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(reply)
+
+    do_GET = do_POST = do_PUT = do_DELETE = do_HEAD = handle_any
+
+    def log_message(self, *args):
+        pass
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--host", default="127.0.0.1", help="address to bind (default: localhost, used via adb reverse)")
+    ap.add_argument("--port", type=int, default=8019)
+    ap.add_argument("--status", type=int, default=0, help="status code for RPC replies")
+    args = ap.parse_args()
+    RESPONSES.mkdir(exist_ok=True)
+    print(f"listening on {args.host}:{args.port}", flush=True)
+    server = ThreadingHTTPServer((args.host, args.port), Handler)
+    server.status = args.status
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
