@@ -8,6 +8,10 @@ Reply to game/user/load: com.ea.fifa.generated.user.User
     21-24 team ratings (overall, attack, midfield, defence), 50 coins, 51 cash,
     53 staminaCap, 54 staminaStart, 57 xp, 60 level
 Request of game/user/name/set: 1 userName
+Reply to game/tutorial/get: com.playfish.kiwi.model.tutorial.UserTutorial
+    4 forcedFlowTutorialVersion, 5 completedForcedFlowTutorial
+Reply to game/unlockkey/getallkeys: com.ea.fuel.model.unlockkey.UnlockKeyList
+    1 unlockKeyList: UnlockKey {1 id, 9 grantTime (ms)}
 """
 import contextlib
 import sqlite3
@@ -18,6 +22,10 @@ import rpc
 
 DATABASE = Path(__file__).resolve().parent / "users.db"
 ACCOUNT = 1
+# Menu parts open to a new account, by the keys the menu layout locks them with:
+# screenshots show My Team and the store unlocked, but the store tile
+# (W_TUT_UNLOCK_STORE) crashes until the server can describe its offers.
+UNLOCKED = ("W_TUT_UNLOCK_MYTEAM",)
 # What a new account has, as screenshots of the original show it.
 NEW = {"name": "", "coins": 32000, "cash": 0, "stamina": 60, "xp": 12, "level": 1, "rating": 53}
 
@@ -32,6 +40,9 @@ def database():
                        "name TEXT NOT NULL, coins INTEGER NOT NULL, cash INTEGER NOT NULL, "
                        "stamina INTEGER NOT NULL, xp INTEGER NOT NULL, level INTEGER NOT NULL, "
                        "rating INTEGER NOT NULL)")
+            # Cards the manager has moved from the slot they were dealt to.
+            db.execute("CREATE TABLE IF NOT EXISTS slots (user INTEGER NOT NULL, card INTEGER NOT NULL, "
+                       "position INTEGER NOT NULL, PRIMARY KEY (user, card))")
             db.execute(f"INSERT OR IGNORE INTO users (id, created, {', '.join(NEW)}) "
                        f"VALUES (?, ?, {', '.join('?' * len(NEW))})", (ACCOUNT, int(time.time()), *NEW.values()))
             yield db
@@ -47,14 +58,39 @@ def set_name(payload: bytes) -> bytes:
     return b""
 
 
+def positions() -> dict:
+    """{card: slot position} for the cards that have been moved."""
+    with database() as db:
+        rows = db.execute("SELECT card, position FROM slots WHERE user = ?", (ACCOUNT,)).fetchall()
+    return {row["card"]: row["position"] for row in rows}
+
+
+def move(cards: dict):
+    """Remember the new slot position of each card in {card: position}."""
+    with database() as db:
+        db.executemany("INSERT OR REPLACE INTO slots (user, card, position) VALUES (?, ?, ?)",
+                       [(ACCOUNT, card, position) for card, position in cards.items()])
+
+
 def load() -> bytes:
     with database() as db:
         user = db.execute("SELECT * FROM users WHERE id = ?", (ACCOUNT,)).fetchone()
     out = rpc.integer(2, user["created"])
     if user["name"]:                    # without one the client asks for it
         out += rpc.blob(10, user["name"])
-    for number, value in ((16, 1), (20, 1), (21, user["rating"]), (22, user["rating"]), (23, user["rating"]),
+    for number, value in ((16, 0), (20, 0), (21, user["rating"]), (22, user["rating"]), (23, user["rating"]),
                           (24, user["rating"]), (50, user["coins"]), (51, user["cash"]), (53, 60),
                           (54, user["stamina"]), (57, user["xp"]), (60, user["level"])):
         out += rpc.integer(number, value)
     return out
+
+
+def tutorial() -> bytes:
+    """The first-run tutorial leads into a match, which cannot be played yet:
+    report it as done, so the menu opens up."""
+    return rpc.integer(4, 100) + rpc.integer(5, 1)
+
+
+def unlock_keys() -> bytes:
+    granted = int(time.time() * 1000)
+    return b"".join(rpc.group(1, rpc.blob(1, key) + rpc.integer(9, granted)) for key in UNLOCKED)

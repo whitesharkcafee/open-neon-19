@@ -7,11 +7,13 @@ Reply to game/user/roster: com.ea.fifa.generated.player.RosterLineup
     Lineup       1 slotList: LineupSlot, 2-5 team/att/mid/def rating, 9 total, 10 lineupId,
                  11 name, 12 category, 13 gameplanId
     LineupSlot   1 type, 2 card        ActiveLineup   1 type, 2 lineupId
+game/team/swapLineupSlots/<slot>/<slot>/<lineup id> replies with a RosterLineup too.
 """
 import sqlite3
 from pathlib import Path
 
 import rpc
+import users
 
 MIRROR = Path(__file__).resolve().parent.parent / "work" / "cdn2018"
 FORMATION = 8                   # "4-3-3" in proto_FORMATIONS
@@ -56,22 +58,40 @@ def card(number: int, definition: int) -> bytes:
             + rpc.integer(6, 0) + rpc.integer(7, 0))
 
 
-def roster_lineup() -> bytes:
-    squad = pick()
-    roster = b"".join(rpc.group(1, card(n, definition)) for n, (_, definition, _) in enumerate(squad, 1))
-    roster += rpc.integer(2, len(squad) + 1)
+def squad() -> list:
+    """[(card number, position, card definition id, rating)] as the manager has arranged them."""
+    moved = users.positions()
+    return [(n, moved.get(n, position), definition, rating)
+            for n, (position, definition, rating) in enumerate(pick(), 1)]
 
+
+def lineup(cards: list) -> bytes:
     def average(low, high):
-        ratings = [r for p, _, r in squad if low <= p <= high]
-        return round(sum(ratings) / len(ratings))
+        ratings = [r for _, p, _, r in cards if low <= p <= high]
+        return round(sum(ratings) / len(ratings)) if ratings else 0
 
-    lineup = b"".join(rpc.group(1, rpc.integer(1, position) + rpc.group(2, card(n, definition)))
-                      for n, (position, definition, _) in enumerate(squad, 1))
+    out = b"".join(rpc.group(1, rpc.integer(1, position) + rpc.group(2, card(n, definition)))
+                   for n, position, definition, _ in sorted(cards, key=lambda c: c[1]))
     overall = average(0, 27)
     for number, value in ((2, overall), (3, average(20, 27)), (4, average(9, 19)), (5, average(0, 8)),
                           (9, overall), (10, 1)):
-        lineup += rpc.integer(number, value)
-    lineup += rpc.blob(11, "4-3-3") + rpc.integer(12, 0) + rpc.integer(13, gameplan())
+        out += rpc.integer(number, value)
+    return out + rpc.blob(11, "My Team") + rpc.integer(12, 0) + rpc.integer(13, gameplan())
 
-    lineups = rpc.group(1, lineup) + rpc.integer(2, 2) + rpc.group(3, rpc.integer(1, 0) + rpc.integer(2, 1))
-    return rpc.group(1, roster) + rpc.group(2, lineup) + rpc.group(3, lineups)
+
+def lineups(cards: list) -> bytes:
+    return rpc.group(1, lineup(cards)) + rpc.integer(2, 2) + rpc.group(3, rpc.integer(1, 0) + rpc.integer(2, 1))
+
+
+def roster_lineup() -> bytes:
+    cards = squad()
+    roster = b"".join(rpc.group(1, card(n, definition)) for n, _, definition, _ in cards)
+    roster += rpc.integer(2, len(cards) + 1)
+    return rpc.group(1, roster) + rpc.group(2, lineup(cards)) + rpc.group(3, lineups(cards))
+
+
+def swap(first: int, second: int) -> bytes:
+    """Exchange what is in two slots of the lineup (either may be empty)."""
+    other = {first: second, second: first}
+    users.move({n: other[position] for n, position, _, _ in squad() if position in other})
+    return roster_lineup()

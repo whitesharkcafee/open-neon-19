@@ -1,3 +1,8 @@
 {
-  "pf_static_base_url": "http://127.0.0.1:8019/static/"
+  "pf_static_base_url": "http://127.0.0.1:8019/static/",
+  "user_roster_limit": "1200",
+  "roster_limit_warning_threshold": "90",
+  "team_management_enabled": "true",
+  "skill_boost_enabled_condition": "{}",
+  "playerLeveling.rankup.ovradjustmentfactor": "5"
 }

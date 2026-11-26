@@ -8,6 +8,7 @@ resolves each one, first match wins:
     2. the APK                         bootstrap text, splash config and images
     3. ref27/                          a newer game's downloaded cache, by name
     4. a generated placeholder         blank image / empty character map
+Player card pictures also come from work/portraits/.
 Unresolved names are listed and left out of the manifest. Everything stays under
 work/content/<game>/ and server/content/<game>/, which git ignores.
 """
@@ -38,6 +39,9 @@ GAMES = {  # major version: APK, engine inside it, the loading screen layout it 
     13: (ROOT / "apk" / "13" / "original.apk", "lib/arm64-v8a/libFIFAMobileNeon.so", "splash20.xml"),
 }
 GAME = 13                       # set by main()
+# Original files published under a second name: a manager without a club (team 0)
+# wears the game's own badge.
+STAND_INS = {"team_logos_256x256_L0": "logosmall_DEFAULT"}
 
 
 def png(width, height, rgba, border=None):
@@ -162,6 +166,9 @@ def originals(names, apk):
     for name in names - listed.keys():
         if (older := original.older_name(name)) in listed:
             listed[name] = listed[older]
+    for name, stand_in in STAND_INS.items():
+        if name not in listed and stand_in in listed:
+            listed[name] = listed[stand_in]
     for name in apk.keys() - {"db_EN_US"}:      # the language database is the exception
         listed.pop(name, None)
     # Our client opens databases without a key, so serve them decrypted.
@@ -286,7 +293,19 @@ def probe_art(name):
     return png(32, 32, (int(r * 255), int(g * 255), int(b * 255), 255))
 
 
+PORTRAIT = re.compile(r"players_\d+_p\d+$")     # a player card's picture
+
+
+def portraits():
+    """Card pictures kept locally (work/portraits/<resource name>, PNG): the
+    original content list has none."""
+    folder = ROOT / "work" / "portraits"
+    return {p.name: p.read_bytes() for p in folder.glob("*") if PORTRAIT.match(p.name)}
+
+
 def placeholder(name):
+    if PORTRAIT.match(name):
+        return png(8, 8, (0, 0, 0, 0))
     if name.startswith("xml_") and name != "xml_MISSINGCHARMAP":
         return xml_skeleton(name)
     # The player databases too (13.0 added db_PLAYER_*): right tables, no players.
@@ -323,9 +342,10 @@ def main():
             names.add(SUFFIX.sub("", m[1]))
     apk = apk_sources()
     art, drawn = art_sources(), draw_ui.images()
+    faces = portraits()
     # The splash screen needs the APK's first; artwork of our own is listed even
     # before a trace has seen the client ask for it.
-    names |= apk.keys() | art.keys() | drawn.keys() | {"component_SEASONAL"}    # named in our config
+    names |= apk.keys() | art.keys() | drawn.keys() | faces.keys() | {"component_SEASONAL"}    # named in our config
     listing.write_text("\n".join(sorted(names)) + "\n")
     # Files written for this project (content/, in git) and local ones (work/).
     # Later folders win: content/<game>/ overrides content/ for one version.
@@ -349,8 +369,8 @@ def main():
     for name in sorted(names):
         if name in sources:
             continue
-        for label, source in (("original", replaced), ("custom", custom), ("drawn", drawn), ("art", art),
-                              ("apk", apk), ("donor", donor)):
+        for label, source in (("original", replaced), ("custom", custom), ("portrait", faces), ("drawn", drawn),
+                              ("art", art), ("apk", apk), ("donor", donor)):
             if name in source:
                 data = source[name]
                 break

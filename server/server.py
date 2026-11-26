@@ -96,7 +96,15 @@ def user_load(game: int) -> bytes:
     return users.load() if game == 12 else b""
 
 
-HANDLERS = {"user/load": user_load, "user/roster": user_roster, "system/settings": settings, "system/settings/authenticated": settings,
+def user_tutorial(game: int) -> bytes:
+    return users.tutorial() if game == 12 else b""
+
+
+def unlock_keys(game: int) -> bytes:
+    return users.unlock_keys() if game == 12 else b""
+
+
+HANDLERS = {"unlockkey/getallkeys": unlock_keys, "user/load": user_load, "tutorial/get": user_tutorial, "user/roster": user_roster, "system/settings": settings, "system/settings/authenticated": settings,
             "system/session/create": create_session,
             "telemetry/logNonSessionEvent": lambda game: b""}      # nothing to answer
 
@@ -122,6 +130,9 @@ def batch_reply(body: bytes, status: int, game: int):
         route = b["path"].removeprefix("game/")
         if route == "user/name/set":
             payload = users.set_name(b["payload"])
+        if swapped := re.fullmatch(r"team/swapLineupSlots/(\d+)/(\d+)/\d+", route):
+            if game == 12 and (squad.MIRROR / "fm19.sqlite").is_file():
+                payload = squad.swap(int(swapped[1]), int(swapped[2]))
         if payload is None and route in HANDLERS:
             # Batch 0 opens a launch: publish then, and answer any later request
             # for the settings with the same manifest.
