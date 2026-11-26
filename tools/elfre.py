@@ -46,6 +46,7 @@ class Lib:
             starts.append((base + i + off) & 0xFFFFFFFF)
         self.starts = sorted(set(starts))
         self._words = None
+        self.strings = set()                  # (address, length) of string literals seen
         self.arm, self.thumb = Cs(CS_ARCH_ARM, CS_MODE_ARM), Cs(CS_ARCH_ARM, CS_MODE_THUMB)
         self.arm.skipdata = self.thumb.skipdata = True
 
@@ -168,6 +169,10 @@ class Lib:
                     a = (base + regs[m[3]]) & 0xFFFFFFFF
                     note = "[] " + self.describe(a)
                     regs[m[1]] = self.word(a)
+            m = re.match(r"(\w+), pc, #(0x[0-9a-f]+|\d+)$", ops)
+            if mn == "add" and m:
+                regs[m[1]] = pc + int(m[2], 0)
+                note = self.describe(regs[m[1]])
             m = re.match(r"(\w+), (\w+), #(0x[0-9a-f]+|\d+)$", ops)
             if mn == "add" and m and regs.get(m[2]) is not None:
                 regs[m[1]] = (regs[m[2]] + int(m[3], 0)) & 0xFFFFFFFF
@@ -184,6 +189,7 @@ class Lib:
                     p, n = regs.get("r1"), regs.get("r2")
                     o = self.off(p) if p else None
                     if o is not None and n is not None and n < 400:
+                        self.strings.add((p, n))
                         note = f"String {self.data[o:o + n].decode('latin1')!r}"
             yield ins.address, mn, ops, note
 

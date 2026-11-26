@@ -1,0 +1,79 @@
+{
+  "resultCode": 0,
+  "serverApiVersion": "1.0.0",
+  "DMGId": 0,
+  "appUpgrade": 0,
+  "packageId": "com.ea.gp.fifamobile",
+  "clientId": "fm19-private",
+  "clientSecret": "fm19-private",
+  "disabledFeatures": [],
+  "hwId": 2363,
+  "mdmAppKey": "fm19",
+  "productId": 1,
+  "sellId": 1,
+  "telemetryFreq": 300,
+  "pollIntervals": [
+    {
+      "key": "badgePollInterval",
+      "value": "300"
+    }
+  ],
+  "serverData": [
+    {
+      "key": "antelope.inbox.url",
+      "value": "http://127.0.0.1:8019/nimble"
+    },
+    {
+      "key": "avatars.url",
+      "value": "http://127.0.0.1:8019/nimble"
+    },
+    {
+      "key": "dmg.url",
+      "value": "http://127.0.0.1:8019/nimble"
+    },
+    {
+      "key": "eadp.friends.host",
+      "value": "http://127.0.0.1:8019/nimble"
+    },
+    {
+      "key": "ens.url",
+      "value": "http://127.0.0.1:8019/nimble"
+    },
+    {
+      "key": "friends.url",
+      "value": "http://127.0.0.1:8019/nimble"
+    },
+    {
+      "key": "geoip.url",
+      "value": "http://127.0.0.1:8019/nimble"
+    },
+    {
+      "key": "nexus.connect",
+      "value": "http://127.0.0.1:8019/nimble"
+    },
+    {
+      "key": "nexus.portal",
+      "value": "http://127.0.0.1:8019/nimble"
+    },
+    {
+      "key": "nexus.proxy",
+      "value": "http://127.0.0.1:8019/nimble"
+    },
+    {
+      "key": "synergy.drm",
+      "value": "http://127.0.0.1:8019/nimble"
+    },
+    {
+      "key": "synergy.product",
+      "value": "http://127.0.0.1:8019/nimble"
+    },
+    {
+      "key": "synergy.tracking",
+      "value": "http://127.0.0.1:8019/nimble"
+    },
+    {
+      "key": "synergy.user",
+      "value": "http://127.0.0.1:8019/nimble"
+    }
+  ]
+}

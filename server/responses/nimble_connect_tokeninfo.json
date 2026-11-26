@@ -1,0 +1,18 @@
+{
+  "client_id": "fm19-private",
+  "scope": "basic.identity offline basic.persona signin",
+  "expires_in": 31536000,
+  "pid_id": "1000000001",
+  "pid_type": "AUTHENTICATOR_ANONYMOUS",
+  "user_id": "1000000001",
+  "persona_id": 2000000001,
+  "authenticators": [
+    {
+      "authenticator_type": "AUTHENTICATOR_ANONYMOUS",
+      "authenticator_pid_id": 1000000001
+    }
+  ],
+  "is_underage": false,
+  "stopProcess": "OFF",
+  "telemetry_id": "1000000001"
+}

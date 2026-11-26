@@ -3,8 +3,13 @@ apk/
 ref27/
 work/
 
+# game data served to the client
 # local output and machine-specific files
 server/logs/
 tools/build-tools.path
 *.keystore
 __pycache__/
+server/content/
+
+# decompiler output: derived from EA code, never commit
+decomp/

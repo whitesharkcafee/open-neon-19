@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""Collect a file for every resource name the client has asked for, then publish.
+
+Reads resource names from a --trace log, adds them to work/content/names.txt, and
+resolves each one, first match wins:
+    1. work/content/custom/<name>      files written by hand (recreated content)
+       (content/ holds additions merged into donor files)
+    2. the 2019 APK                    bootstrap text, splash config and images
+    3. ref27/                          a newer game's downloaded cache, by name
+    4. a generated placeholder         blank image / empty character map
+Unresolved names are listed and left out of the manifest. Everything stays under
+work/ and server/content/, which git ignores.
+"""
+import json
+import re
+import sqlite3
+import struct
+import subprocess
+import sys
+import tarfile
+import zipfile
+import zlib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+WORK = ROOT / "work" / "content"
+SUFFIX = re.compile(r"_(S3TC|ETC1|ETC2|ATC|PVRTC)$")
+BUNDLED = "assets/Data/DynamicAssets/android/"
+
+
+def png(width, height, rgba):
+    raw = b"".join(b"\0" + bytes(rgba) * width for _ in range(height))
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+def apk_sources():
+    """{resource name: bytes} for what the APK itself can name."""
+    out = {}
+    with zipfile.ZipFile(ROOT / "apk" / "original.apk") as z:
+        files = {n[len(BUNDLED):]: n for n in z.namelist() if n.startswith(BUNDLED)}
+        for short, full in files.items():
+            if short.startswith("lang_BOOTSTRAP_"):
+                out[short.removesuffix(".properties")] = z.read(full)
+        splash = z.read(files["splash19_v2.xml"])
+        out["xml_SPLASH_SCREEN_CONFIG_V2"] = splash
+        out["db_EN_US"] = language_database(out["lang_BOOTSTRAP_EN_US"])
+        for name, ident in re.findall(r'resource name="([^"]+)" value="([^"]+)"', splash.decode()):
+            if ident in files:
+                out[name] = z.read(files[ident])
+    # Only the smaller of each backdrop pair ships; use it for the larger too.
+    for name in [n for n in out if n.endswith("_1024")]:
+        out.setdefault(name.removesuffix("1024") + "2048", out[name])
+    out.setdefault("bgloginflow_BACKGROUND_V2_2048", out["bgloginflow_BACKGROUND_1024"])
+    return out
+
+
+# Files bundled with the newer game (FC Mobile 28.0.01) under random names,
+# identified by what they contain.
+DONOR_BUNDLED = {
+    "base.apk": ("assets/Data/DynamicAssets/android/", {
+        "v6_fifagen3_SETPLAYSREACTION_PKG": "7famOpfHw3",
+        "v6_fifagen3_UCC_PKG": "7tLkl28rUY",
+        "v6_fifagen3_COMMON": "BKns0P84KC",         # rigs; also used for COMMON_TINY
+        "v6_fifagen3_COMMON_TINY": "BKns0P84KC",
+        "v6_fifagen3_PHYSICS_PKG": "CUaAqYH4Bz",
+        "v6_fifagen3_TACKLESCOLLISION_PKG": "CYrK2XMY3H",
+        "v6_fifagen3_USEDINGAME": "EOOU6IwnZX",     # least certain
+        "v6_fifagen3_DRIBBLING_PKG": "EUlWEsg8fU",
+        "v6_fifagen3_CROWD_PKG": "g7DL238WWf",
+        "v6_fifagen3_LOCOMOTION_PKG": "iEHoIWfEvr",
+        "v6_fifagen3_SHOTSPASSESHEADERS_PKG": "o8ck4Qdt7K",
+        "v6_fifagen3_TRAPPING_PKG": "ta686Hnn56",
+        "v6_fifagen3_KEEPER_PKG": "y12DPUswOF",
+    }),
+    "split_AssetPack1.apk": ("assets/install-time-assets/", {
+        "fifagen3_LUA": "AbFy6k9HsQ",
+        "fifagen3_SHADERS": "l1YfTvvne4",
+    }),
+}
+
+
+def language_database(properties: bytes) -> bytes:
+    """The client runs "SELECT data FROM db_<LOCALE> WHERE id = ?".
+    Filled with the strings the APK ships; other keys are simply absent."""
+    rows = [line.split("=", 1) for line in properties.decode("utf-8-sig").splitlines()
+            if "=" in line and not line.startswith("#")]
+    path = WORK / "language.db"
+    path.unlink(missing_ok=True)
+    db = sqlite3.connect(path)
+    db.execute('CREATE TABLE db_EN_US (id TEXT PRIMARY KEY, data TEXT NOT NULL)')
+    db.executemany('INSERT OR REPLACE INTO db_EN_US VALUES (?, ?)', rows)
+    db.commit()
+    db.close()
+    return path.read_bytes()
+
+
+def xml_skeleton(name: str) -> bytes:
+    """An empty but well-shaped document for a config, read off its parser in
+    decomp/src: every element taken directly from the root, with the attributes
+    read from it set to 0. Falls back to a bare root without the decompilation."""
+    elements = {}
+    for path in (ROOT / "decomp" / "src").rglob("*.c"):
+        text = path.read_text(errors="replace")
+        if f'"{name}"' not in text:
+            continue
+        for body in re.split(r"\n// ---- ", text):
+            if not re.search(r"::parseXML\s*\(", body):
+                continue
+            # "x.node" on the root, the element name, then perhaps ".att" and its name.
+            for m in re.finditer(r"\*param_\d \+ 0xa8\)\)(?:.*\n){1,3}?\s*hx_String\([^,]+,\"(\w+)\"", body):
+                attributes = elements.setdefault(m[1], set())
+                after = re.match(r"(?:.*\n){1,3}?.*\+ 0xa4\)\)(?:.*\n){1,3}?\s*hx_String\([^,]+,\"(\w+)\"", body[m.end():])
+                if after and "+ 0xa8" not in after[0]:
+                    attributes.add(after[1])
+    body = "".join(f"  <{e}" + "".join(f' {a}="0"' for a in sorted(at)) + "/>\n" for e, at in elements.items())
+    return f'<?xml version="1.0" encoding="UTF-8"?>\n<data>\n{body}</data>\n'.encode()
+
+
+def game_database() -> bytes:
+    """proto_*: an empty database with every table the client's SQL declares."""
+    with zipfile.ZipFile(ROOT / "apk" / "original.apk") as z:
+        lib = z.read("lib/armeabi-v7a/libFIFAMobileNeon.so")
+    path = WORK / "game.db"
+    path.unlink(missing_ok=True)
+    db = sqlite3.connect(path)
+    for m in re.finditer(rb"CREATE TABLE IF NOT EXISTS (\w+) \([^\0;]+\);", lib):
+        if m[1] not in (b"session", b"context", b"event"):      # telemetry tables
+            db.execute(m[0].decode())
+    # The client queries this table by "position", unlike the declaration above.
+    db.execute("DROP TABLE playersRatingFormula")
+    db.execute("CREATE TABLE playersRatingFormula (position INT PRIMARY KEY NOT NULL, data BLOB NOT NULL)")
+    # One blank com.ea.fifa PlayerRatingFormula per position id: 1 position,
+    # 2 ratingLow, 3 ratingHigh, no ability weights.
+    db.executemany("INSERT INTO playersRatingFormula VALUES (?, ?)",
+                   ((n, bytes([0x08, n, 0x10, 0, 0x18, 99])) for n in range(64)))
+    db.commit()
+    db.close()
+    return path.read_bytes()
+
+
+def donor_sources(wanted):
+    """{name: bytes} from the newer game's cache; v6_ names match its dev_ names."""
+    out = {}
+    for package, (folder, mapping) in DONOR_BUNDLED.items():
+        if (ROOT / "ref27" / package).is_file():
+            with zipfile.ZipFile(ROOT / "ref27" / package) as z:
+                out.update({n: z.read(folder + i) for n, i in mapping.items() if n in wanted})
+    archive = ROOT / "ref27" / "cache_fcm.tar"
+    if not archive.is_file():
+        return out
+    with tarfile.open(archive) as t:
+        members = {m.name.removeprefix("cache_fcm/"): m for m in t.getmembers() if m.isfile()}
+        index = json.load(t.extractfile(members["resources.cache"]))["files"]
+        ids = {r["n"]: r["i"] for r in index}
+        for name in wanted:
+            for candidate in (name, re.sub(r"^v\d+_", "dev_", name)) if name not in out else ():
+                if candidate in ids and ids[candidate] in members:
+                    out[name] = t.extractfile(members[ids[candidate]]).read()
+                    break
+    return out
+
+
+def add_config_sections(data: bytes) -> bytes:
+    """Insert the sections this client needs into a newer xml_SYSTEM_CONFIG."""
+    extra = (ROOT / "content" / "system_config_additions.xml").read_text()
+    extra = re.sub(r"<!--.*?-->\s*", "", extra, flags=re.S).encode()
+    for section in re.findall(rb"^<(\w+)>", extra, re.M):
+        if b"<" + section + b">" in data:
+            raise SystemExit(f"xml_SYSTEM_CONFIG already has <{section.decode()}>")
+    end = data.rindex(b"</System>")
+    return data[:end] + extra + data[end:]
+
+
+def placeholder(name):
+    if name.startswith("xml_") and name != "xml_MISSINGCHARMAP":
+        return xml_skeleton(name)
+    if name.startswith("proto_"):
+        return game_database()
+    if name == "xml_MISSINGCHARMAP":
+        return b'<?xml version="1.0" encoding="UTF-8"?>\n<data>\n  <missingchar/>\n</data>\n'
+    # Only interface textures can be faked; engine data and documents cannot.
+    if name != name.lower() and not re.match(r"(v\d+|fifagen3|audio|xml|lang|db|proto|component|config)_", name):
+        # Invisible, so that text and real images stay readable; buttons and
+        # banners get a flat colour to show where they are.
+        if "BUTTON" in name.upper() or name.startswith("taptobegin_"):
+            return png(8, 8, (20, 40, 90, 220))
+        return png(8, 8, (255, 255, 255, 40 if "SPINNER" in name else 0))
+    return None
+
+
+def main():
+    WORK.mkdir(parents=True, exist_ok=True)
+    (WORK / "custom").mkdir(exist_ok=True)
+    (WORK / "files").mkdir(exist_ok=True)
+    listing = WORK / "names.txt"
+    names = set(listing.read_text().split()) if listing.is_file() else set()
+    for log in sys.argv[1:]:
+        for m in re.finditer(r"FM19\s*: res (\S+)", Path(log).read_text(errors="replace")):
+            names.add(SUFFIX.sub("", m[1]))
+    listing.write_text("\n".join(sorted(names)) + "\n")
+
+    apk = apk_sources()
+    # Files written for this project (content/, in git) and local ones (work/).
+    custom = {p.name: p.read_bytes() for folder in (WORK / "custom", ROOT / "content")
+              for p in folder.iterdir() if not p.name.endswith("_additions.xml")}
+    donor = donor_sources(names - apk.keys() - custom.keys())
+    wanted, origin, missing, sources = [], {}, [], {}
+    for name in sorted(names):
+        for label, source in (("custom", custom), ("apk", apk), ("donor", donor)):
+            if name in source:
+                data = source[name]
+                break
+        else:
+            label, data = "placeholder", placeholder(name)
+        if data is None:
+            missing.append(name)
+            continue
+        if name == "xml_SYSTEM_CONFIG" and label == "donor":
+            data = add_config_sections(data)
+        path = WORK / "files" / name
+        path.write_bytes(data)
+        wanted.append(f"{name}\t{path}")
+        origin[label] = origin.get(label, 0) + 1
+        sources[name] = label
+    (WORK / "wanted.txt").write_text("\n".join(wanted) + "\n")
+    subprocess.run([sys.executable, ROOT / "tools" / "make_manifest.py", WORK / "wanted.txt"], check=True,
+                   stdout=subprocess.DEVNULL)
+    (WORK / "origin.json").write_text(json.dumps(sources, indent=1))
+    print(f"{len(names)} names: {origin}, {len(missing)} unresolved")
+    print(" ".join(missing))
+
+
+if __name__ == "__main__":
+    main()

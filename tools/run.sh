@@ -19,7 +19,12 @@ if waydroid status | grep -q FROZEN; then
     setsid waydroid show-full-ui >/dev/null 2>&1 &
     sleep 5
 fi
-timeout 10 adb connect "$ANDROID_SERIAL" >/dev/null
+# After a session restart the old connection stays "offline" until reconnected.
+if [ "$(timeout 10 adb get-state 2>/dev/null)" != device ]; then
+    timeout 10 adb disconnect "$ANDROID_SERIAL" >/dev/null 2>&1
+    timeout 10 adb connect "$ANDROID_SERIAL" >/dev/null
+    timeout 30 adb wait-for-device || { echo "adb: $ANDROID_SERIAL not available"; exit 1; }
+fi
 ss -ltn | grep -q '127.0.0.1:8019 ' || { setsid python3 server/server.py >work/server.log 2>&1 & sleep 1; }
 
 timeout 10 adb shell am force-stop $pkg

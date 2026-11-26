@@ -6,17 +6,28 @@ server.
 This repository holds only original tooling and notes. It contains no game files:
 bring your own APK. Not affiliated with or endorsed by EA or FIFA.
 
-## Status (2026-11-26): server replies are accepted; not playable
+## Status (2026-11-26): reaches the login screen and age gate; not playable
 
 | Step | State |
 |---|---|
 | Original APK runs on Waydroid (x86_64 + libhoudini) | works, stops at "Network required" |
-| Nimble director redirected to our server | `{}` is enough to get past it |
-| Backend RPC redirected and decoded | works |
-| Reply to the first RPC (`game/system/settings`) | accepted (empty payload, status 0) |
-| Settings contents | **next**; the loading screen stalls and `madden.main` uses a full core |
-| Login, content manifest and downloads | not started |
-| Menus, squad, matches | not started |
+| EA Nimble SDK: environment, device id, token check, persona | answered |
+| Backend RPC and `game/system/settings` | answered and applied |
+| Content manifest and downloads | works with a manifest we write |
+| Match engine data | **skipped** with `--skip-engine-load`; none of it is usable yet |
+| Configuration files, language and player databases | pass, mostly with empty stand-ins |
+| Loading screen | completes |
+| Login screen | **shown**; the "tap to play" prompt is not visible, tapping works |
+| Age gate (after the tap) | opens, but without text or most artwork |
+| Account creation or login, menus, squad | not reached |
+| Matches | blocked on engine data |
+
+Without `--skip-engine-load` startup stops at the attribute database: an empty
+file hangs the loader, and the newer game's (64-bit) one crashes it. Newer
+animation packs have not been seen being parsed.
+
+Nimble replies were tested on an install that still held an anonymous token; a
+fresh install may call further identity routes.
 
 ## Setup
 
@@ -24,10 +35,11 @@ bring your own APK. Not affiliated with or endorsed by EA or FIFA.
 * Android SDK build-tools (`zipalign`, `apksigner`): set `ANDROID_BUILD_TOOLS`,
   or write the directory into `tools/build-tools.path`.
 * A JDK (`keytool`), ADB, and Waydroid with ARM translation.
+* `clang` and LLVM binutils, only for the `--trace` and `--hook` builds.
 
 ## Use
 
-    python3 tools/build_apk.py          # work/fm19-private.apk
+    python3 tools/build_apk.py --trace --skip-engine-load   # current working build
     tools/run.sh 40 --install           # first time; later just tools/run.sh
 
 * The game reaches the server at `127.0.0.1:8019` through `adb reverse`, which
@@ -39,12 +51,48 @@ bring your own APK. Not affiliated with or endorsed by EA or FIFA.
   files are re-read on every request.
 * The APK is armeabi-v7a only. 64-bit-only phones cannot run it.
 
+## Content
+
+    adb logcat -d -s FM19:I > work/trace.log      # from a --trace build
+    tools/gather_content.py work/trace.log        # collect files, write manifest
+    tools/run.sh 45                               # run again, repeat
+
+`gather_content.py` supplies every requested name from, in order: files written
+by hand (`content/` in git, `work/content/custom/` locally), the 2019 APK
+(including a language database built from its bootstrap text), a newer game's
+files (`ref27/`, with `content/system_config_additions.xml` merged into the
+system config), or a generated stand-in (blank image, empty XML, empty database
+with the tables from the client's SQL). `work/content/origin.json` records what
+came from where. A `custom/` folder left from earlier runs holds empty engine
+files.
+
+A blank configuration file usually crashes its parser, so for an unknown
+`xml_` name the script reads that parser in `decomp/src/` and writes the
+elements it expects, empty. Where that is not enough, follow `parseXML` and put
+a file in `content/`. Without the decompilation these stand-ins are bare and
+startup will crash.
+
+The language database is `db_<LOCALE>` with `(id TEXT, data TEXT)` in a table of
+the same name.
+
+Manifest (`server/content/manifest-<crc>.db`, plain SQLite):
+
+    resources(name TEXT PRIMARY KEY, src TEXT, length INTEGER, crc INTEGER)
+
+* Settings `pf_manifest_url_db`, `manifest_crc` (CRC32 as a **signed** number)
+  and `manifest_paths` (download base) must be set.
+* The file name must change with the content, or the client keeps its copy.
+
 ## What the build changes in the APK
 
 | File | Change |
 |---|---|
 | `libFIFAMobileNeon.so` | backend URL points to the server |
 | `libFIFAMobileNeon.so` | RPC response checksum verifier returns true |
+| `libFIFAMobileNeon.so` | RPC obfuscation flag is forced off |
+| `libFIFAMobileNeon.so` | `sqlite3_key` does nothing, so databases are plain SQLite |
+| `libFIFAMobileNeon.so` | only with `--skip-engine-load`: the engine data loader returns at once |
+| `libFIFAMobileNeon.so` | only with `--skip-engine-load`: startup is told the engine's startup assets are ready |
 | `classes.dex` | Nimble director URLs point to the server |
 | `network_security_config.xml` | cleartext HTTP allowed to the server host |
 
@@ -61,18 +109,39 @@ protostuff-style protobuf (nested messages are groups). Codec: `server/rpc.py`.
 | BatchResponse | 1 status, 2 payload, 3 checksum |
 
 * Request payload: message + 5 random bytes + marker + 5 random bytes. Marker
-  `F4` means plain, `19` obfuscated (obfuscation was off in all captures).
+  `F4`: the client has no obfuscator yet. `19`: it has one (which does nothing
+  in our build).
+* Reply payload: while the client has no obfuscator, the first one it decodes is
+  message + 5 bytes + 4-byte key + 5 bytes. All later payloads are bare. Get this
+  wrong and the parser fails on the last field, silently stalling startup.
+* Obfuscation is on unless forced off, and with our key its byte multiplier
+  loses information, hence the patch.
+* Status `200` is sent; the game also did not report an error for `0`.
 * Checksum: CRC32 over payload then a secret held in
   `RpcService.BATCH_CHECKSUM_SECRET` (not recovered, hence the patch).
-* Settings keys read by `RpcService`: `batch_checksum_enabled`,
-  `obfuscation_enabled`.
-* The settings call is class `madden.service._hx_system.rpc.GetSystemSettings`;
-  its reply message class is not yet identified.
+* `system/settings` replies with `kiwi.model._hx_system.SystemSettings`:
+  repeated field 1, each `{1: name, 2: value}`. Values live in
+  `server/data/settings.json`. Setting names are the constants of
+  `madden.enums.ConfigKey` (for example `pf_manifest_url_db`).
 * Other route names in the binary include `system/session/create`,
   `system/settings/authenticated`, `content/init`, `content/records`,
   `match/create`, `match/update`, `team/createLineupV2`.
-* Manifest-related setting names: `pf_manifest_url_db`, `pf_manifest_url_xml`,
-  `pf_static_base_url`.
+
+## Nimble
+
+The director reply (`server/responses/director_*.json`) points every service at
+`/nimble`. The other `nimble_*.json` files answer the identity calls.
+
+## Finding where startup stalls
+
+    python3 tools/build_apk.py --trace
+    tools/run.sh 60 --install
+    adb logcat -d -s FM19:I > work/trace.log
+    work/venv/bin/python tools/trace_report.py
+
+Each line is one step of a `zinc.flow.Flow`; the last step of the outermost flow
+is the one still waiting. `--hook 0x...,0x...` also logs entry into any functions
+that begin with `push` (see `tools/hooks.py`).
 
 ## Reading the native library
 
@@ -85,7 +154,31 @@ finds class vtables and prints annotated disassembly:
     work/venv/bin/python tools/elfre.py vt com.ea.fifa.model.rpc.BatchResponse
     work/venv/bin/python tools/elfre.py dis 0x23ea38c
 
-## Content
+## Decompiled engine
+
+    work/venv/bin/python tools/recover_symbols.py   # decomp/symbols.json
+    work/venv/bin/python tools/extract_schema.py    # decomp/protocol.proto
+    work/venv/bin/python tools/decompile.py --ghidra /path/to/ghidra
+
+Needs Ghidra 12.2 (which needs JDK 25; one unpacked into `work/jdk/` is picked
+up) and the library extracted as in the previous section. Everything lands in
+`decomp/`, which is derived from EA's code and is never committed.
+
+| Output | Contents |
+|---|---|
+| `decomp/src/<package>/<Class>.c` | Ghidra's pseudo-C per class, headed by its vtable slot names |
+| `decomp/protocol.proto` | every protobuf message the client reads or writes |
+| `decomp/symbols.json` | address to name, classes, vtables |
+
+Names come from C++ RTTI and from hxcpp's reflection tables. This is reading
+material, not source that compiles back: types are Ghidra's guesses, many
+virtual calls show as raw offsets (look them up in the class header), and most
+native gameplay code has no names (`--range LO HI` decompiles it anyway). In the
+schema, `?` marks a type that was not determined and a bare `message` a nested
+type whose class was not determined. Fields inherited or built unusually may be
+missing, so check `mergeFrom` when a reply misbehaves.
+
+## Donor data
 
 The 2019 APK ships only bootstrap data (splash, bootstrap strings, fonts, some
 images). Everything for matches came from EA's CDN. No dump is known.

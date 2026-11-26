@@ -1,0 +1,13 @@
+{
+  "persona": {
+    "personaId": 2000000001,
+    "pidId": 1000000001,
+    "displayName": "Player",
+    "name": "player",
+    "namespaceName": "cem_ea_id",
+    "status": "ACTIVE",
+    "isVisible": true,
+    "dateCreated": "2019-01-01T00:00Z",
+    "lastAuthenticated": "2019-01-01T00:00Z"
+  }
+}

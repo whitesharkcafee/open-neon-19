@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The login view's "tap to play" prompt, written for this project. -->
+<config>
+    <view>
+        <element text="${#lang('TAP_TO_PLAY')}" fontSize="24" color="0xFFFFFF" width="360" height="40" bind-type="zinc.ui.element.Label"/>
+    </view>
+</config>

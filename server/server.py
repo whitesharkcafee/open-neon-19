@@ -2,10 +2,14 @@
 """FIFA Mobile 19 private server (discovery stage).
 
 Every request is logged to server/logs/requests.jsonl. The backend call
-game/batch is decoded (see rpc.py) and each entry is answered with the bytes of
-server/responses/<path with / replaced by _>.bin, or an empty message. Other
+game/batch is decoded (see rpc.py). Each entry is answered, in this order of
+preference, with the bytes of server/responses/<path with / replaced by _>.bin,
+a generated message (HANDLERS, fed from server/data/), or an empty message. Other
 routes are answered from server/responses/<route>.json, or with {}. Response
 files are re-read on every request, so they can be edited live.
+
+GET static/<file> serves server/content/<file> (not in git: it holds game data);
+a missing file is a 404.
 """
 import argparse
 import base64
@@ -21,6 +25,15 @@ import rpc
 HERE = Path(__file__).resolve().parent
 RESPONSES = HERE / "responses"
 LOG = HERE / "logs" / "requests.jsonl"
+DATA = HERE / "data"
+CONTENT = HERE / "content"
+
+
+def settings() -> bytes:
+    return rpc.system_settings(json.loads((DATA / "settings.json").read_text()))
+
+
+HANDLERS = {"system/settings": settings, "system/settings/authenticated": settings}
 
 
 def route_of(path: str) -> str:
@@ -41,11 +54,15 @@ def batch_reply(body: bytes, status: int):
     replies, summary = [], []
     for b in batches:
         payload = canned(b["path"], ".bin")
+        route = b["path"].removeprefix("game/")
+        if payload is None and route in HANDLERS:
+            payload = HANDLERS[route]()
         replies.append((status, payload or b""))
         summary.append({"path": b["path"], "payload_hex": b["payload"].hex(),
                         "obfuscated": b["obfuscated"], "known": payload is not None})
         print(f"  rpc #{batch_id} {b['path']} ({len(b['payload'])} bytes)", flush=True)
-    return rpc.build_response(replies), summary
+    first_contact = bool(batches) and not batches[0]["obfuscated"]
+    return rpc.build_response(replies, first_contact), summary
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -57,8 +74,13 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("Content-Encoding") == "gzip":
             body = gzip.decompress(body)
         route = route_of(self.path)
-        calls, content_type = None, "application/json"
-        if route.endswith("game/batch"):
+        calls, content_type, status = None, "application/json", 200
+        if route.startswith("static/"):
+            f = (CONTENT / route.removeprefix("static/")).resolve()
+            known = f.is_relative_to(CONTENT) and f.is_file()
+            reply = f.read_bytes() if known else b""
+            status, content_type = 200 if known else 404, "application/octet-stream"
+        elif route.endswith("game/batch"):
             reply, calls = batch_reply(body, self.server.status)
             known, content_type = True, "application/x.binary"
         else:
@@ -76,9 +98,9 @@ class Handler(BaseHTTPRequestHandler):
         LOG.parent.mkdir(exist_ok=True)
         with LOG.open("a") as f:
             f.write(json.dumps(entry) + "\n")
-        print(f"{self.command} {self.path} -> {'canned' if known else 'EMPTY'}", flush=True)
+        print(f"{self.command} {self.path} -> {status} {'known' if known else 'UNKNOWN'}", flush=True)
 
-        self.send_response(200)
+        self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(reply)))
         self.end_headers()
@@ -95,7 +117,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--host", default="127.0.0.1", help="address to bind (default: localhost, used via adb reverse)")
     ap.add_argument("--port", type=int, default=8019)
-    ap.add_argument("--status", type=int, default=0, help="status code for RPC replies")
+    ap.add_argument("--status", type=int, default=200, help="status code for RPC replies")
     args = ap.parse_args()
     RESPONSES.mkdir(exist_ok=True)
     print(f"listening on {args.host}:{args.port}", flush=True)

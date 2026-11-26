@@ -1,0 +1,7 @@
+{
+  "pf_static_base_url": "http://127.0.0.1:8019/static/",
+  "pf_manifest_url_db": "http://127.0.0.1:8019/static/manifest-2660604147.db",
+  "pf_manifest_url_xml": "http://127.0.0.1:8019/static/manifest.xml",
+  "manifest_crc": "-1634363149",
+  "manifest_paths": "http://127.0.0.1:8019/static/"
+}

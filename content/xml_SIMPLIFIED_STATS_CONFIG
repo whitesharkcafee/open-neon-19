@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Written from SimplifiedStatsConfig.parseXML: no simplified card stats yet. -->
+<data>
+    <numStats noStats="0"/>
+    <stats/>
+</data>

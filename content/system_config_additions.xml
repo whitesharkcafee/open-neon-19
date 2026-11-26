@@ -1,0 +1,15 @@
+<!-- Sections of xml_SYSTEM_CONFIG that the 2019 client reads and newer games no
+     longer ship. Written from the decompiled parsers; values are our own.
+     tools/gather_content.py inserts them before </System>. -->
+<Application>
+    <var name="resumeUpdateSleepDuration" value="1800"/>
+    <var name="resumeUpdateRetryCount" value="3"/>
+    <var name="mapArtVersion" value="1"/>
+    <var name="seasonalBinding" value=""/>
+</Application>
+<Username>
+    <var name="max_characters" value="15"/>
+</Username>
+<LegalDisclaimer>
+    <var name="legal_en_US" disclaimer="Private server." acceptance="OK"/>
+</LegalDisclaimer>

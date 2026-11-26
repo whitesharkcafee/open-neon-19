@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Written from TraitsDisplayConfig.parseXML: empty categories. -->
+<data>
+    <traits displayOrder="0"/>
+    <skillMoves displayOrder="1"/>
+    <celebrations displayOrder="2"/>
+</data>

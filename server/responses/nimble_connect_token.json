@@ -1,0 +1,8 @@
+{
+  "access_token": "fm19-access-token",
+  "token_type": "Bearer",
+  "expires_in": 31536000,
+  "refresh_token": "fm19-refresh-token",
+  "refresh_token_expires_in": 31536000,
+  "id_token": null
+}

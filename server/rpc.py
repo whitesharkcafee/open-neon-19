@@ -8,8 +8,15 @@ Protostuff-style protobuf: nested messages are groups (wire types 3 and 4).
     BatchResponse            1: status, 2: payload, 3: checksum
 
 Request payloads carry padding: <message> + 5 random bytes + marker + 5 random
-bytes, where marker 0xF4 means "not obfuscated" and 0x19 "obfuscated".
+bytes. Marker 0xF4 means the client has no obfuscator yet, 0x19 that it has one.
+
+Reply payloads: while the client has no obfuscator, it treats the first payload
+it decodes as <message> + 5 bytes + 4-byte obfuscation key + 5 bytes, and builds
+the obfuscator from that key. Every later payload is the bare message. (Our APK
+keeps obfuscation switched off, so the key's value does not matter.)
 """
+import os
+
 GARBAGE = 5
 PLAIN, OBFUSCATED = 0xF4, 0x19
 
@@ -81,11 +88,16 @@ def group(field: int, body: bytes) -> bytes:
 
 
 def unpad(payload: bytes):
-    """Strip request padding. Returns (message, obfuscated)."""
+    """Strip request padding. Returns (message, client has an obfuscator)."""
     size = len(payload) - 2 * GARBAGE - 1
     if size >= 0 and payload[size + GARBAGE] in (PLAIN, OBFUSCATED):
         return payload[:size], payload[size + GARBAGE] == OBFUSCATED
     return payload, False
+
+
+def add_key(message: bytes, key: bytes = bytes(4)) -> bytes:
+    """Wrap the payload from which the client reads its obfuscation key."""
+    return message + os.urandom(GARBAGE) + key + os.urandom(GARBAGE)
 
 
 def parse_request(body: bytes):
@@ -101,6 +113,18 @@ def parse_request(body: bytes):
     return batch_id, batches
 
 
-def build_response(replies) -> bytes:
-    """replies: iterable of (status, payload bytes), in request order."""
-    return b"".join(group(1, integer(1, status) + blob(2, payload)) for status, payload in replies)
+def build_response(replies, first_contact: bool = False) -> bytes:
+    """replies: iterable of (status, payload bytes), in request order.
+    first_contact: the request showed that the client has no obfuscator yet."""
+    out = []
+    for status, payload in replies:
+        if first_contact:
+            payload, first_contact = add_key(payload), False
+        out.append(group(1, integer(1, status) + blob(2, payload)))
+    return b"".join(out)
+
+
+def system_settings(values: dict) -> bytes:
+    """com.playfish.kiwi.model.system.SystemSettings:
+    1: SystemSetting (repeated group) {1: name, 2: value}."""
+    return b"".join(group(1, blob(1, name) + blob(2, str(value))) for name, value in values.items())
