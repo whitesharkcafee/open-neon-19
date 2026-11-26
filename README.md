@@ -111,6 +111,10 @@ Not verified, any of which could block matches:
 * The newer main manifest is not plain data.
 * Match logic that depended on server responses.
 
+## AI disclosure
+
+Claude Code handles all the heavy work around the engine and server. I take part in testing and making it as close to the original as possible.
+
 ## License
 
 GPL-3.0, see `LICENSE`.
