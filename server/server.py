@@ -38,24 +38,32 @@ CONTENT = HERE / "content"
 publishing = threading.Lock()
 
 
-def settings() -> bytes:
-    return rpc.system_settings(json.loads((DATA / "settings.json").read_text()))
+def game_version(headers) -> int:
+    """Major version of the asking client: RPC requests carry "cv=1300003" (13.0.03)
+    in their xagent header."""
+    found = re.search(r"(?:^|&)cv=(\d+)", headers.get("xagent") or "")
+    game = int(found[1]) // 100000 if found else 0
+    return game if game in make_manifest.GAMES else max(make_manifest.GAMES)
 
 
-def launch_settings() -> bytes:
+def settings(game: int) -> bytes:
+    return rpc.system_settings(make_manifest.settings(game))
+
+
+def launch_settings(game: int) -> bytes:
     """Asked for once per launch: hand each launch a newly published manifest."""
     with publishing:
-        make_manifest.republish()
-        return settings()
+        make_manifest.republish(game)
+        return settings(game)
 
 
-def create_session() -> bytes:
+def create_session(game: int) -> bytes:
     return rpc.session("fm19-session")
 
 
 HANDLERS = {"system/settings": launch_settings, "system/settings/authenticated": settings,
             "system/session/create": create_session,
-            "telemetry/logNonSessionEvent": bytes}                  # nothing to answer
+            "telemetry/logNonSessionEvent": lambda game: b""}      # nothing to answer
 
 
 def route_of(path: str) -> str:
@@ -71,18 +79,18 @@ def canned(route: str, suffix: str):
     return f.read_bytes() if route and f.resolve().parent == RESPONSES and f.is_file() else None
 
 
-def batch_reply(body: bytes, status: int):
+def batch_reply(body: bytes, status: int, game: int):
     batch_id, batches = rpc.parse_request(body)
     replies, summary = [], []
     for b in batches:
         payload = canned(b["path"], ".bin")
         route = b["path"].removeprefix("game/")
         if payload is None and route in HANDLERS:
-            payload = HANDLERS[route]()
+            payload = HANDLERS[route](game)
         replies.append((status, payload or b""))
         summary.append({"path": b["path"], "payload_hex": b["payload"].hex(),
                         "obfuscated": b["obfuscated"], "known": payload is not None})
-        print(f"  rpc #{batch_id} {b['path']} ({len(b['payload'])} bytes)", flush=True)
+        print(f"  rpc #{batch_id} {b['path']} ({len(b['payload'])} bytes, game {game})", flush=True)
     first_contact = bool(batches) and not batches[0]["obfuscated"]
     return rpc.build_response(replies, first_contact), summary
 
@@ -103,7 +111,7 @@ class Handler(BaseHTTPRequestHandler):
             reply = f.read_bytes() if known else b""
             status, content_type = 200 if known else 404, "application/octet-stream"
         elif route.endswith("game/batch"):
-            reply, calls = batch_reply(body, self.server.status)
+            reply, calls = batch_reply(body, self.server.status, game_version(self.headers))
             known, content_type = True, "application/x.binary"
         else:
             data = canned(route, ".json")

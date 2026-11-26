@@ -9,8 +9,9 @@ resolves each one, first match wins:
     3. ref27/                          a newer game's downloaded cache, by name
     4. a generated placeholder         blank image / empty character map
 Unresolved names are listed and left out of the manifest. Everything stays under
-work/ and server/content/, which git ignores.
+work/content/<game>/ and server/content/<game>/, which git ignores.
 """
+import colorsys
 import json
 import os
 import re
@@ -23,14 +24,18 @@ import zipfile
 import zlib
 from pathlib import Path
 
+import draw_ui
 import look19
 
 ROOT = Path(__file__).resolve().parent.parent
-WORK = ROOT / "work" / "content"
+SHARED = ROOT / "work" / "content"
 SUFFIX = re.compile(r"_(S3TC|ETC1|ETC2|ATC|PVRTC)$")
 BUNDLED = "assets/Data/DynamicAssets/android/"
-APK = ROOT / "apk" / "13" / "original.apk"
-LIB = "lib/arm64-v8a/libFIFAMobileNeon.so"
+GAMES = {  # major version: APK, engine inside it, the loading screen layout it asks for
+    12: (ROOT / "apk" / "original.apk", "lib/armeabi-v7a/libFIFAMobileNeon.so", "splash19_v2.xml"),
+    13: (ROOT / "apk" / "13" / "original.apk", "lib/arm64-v8a/libFIFAMobileNeon.so", "splash20.xml"),
+}
+GAME = 13                       # set by main()
 
 
 def png(width, height, rgba, border=None):
@@ -48,20 +53,23 @@ def png(width, height, rgba, border=None):
 
 def apk_sources():
     """{resource name: bytes} for what the APK itself can name."""
+    apk, _, layout = GAMES[GAME]
     out = {}
-    with zipfile.ZipFile(APK) as z:
+    with zipfile.ZipFile(apk) as z:
         files = {n[len(BUNDLED):]: n for n in z.namelist() if n.startswith(BUNDLED)}
         for short, full in files.items():
             if short.startswith("lang_BOOTSTRAP_"):
                 out[short.removesuffix(".properties")] = z.read(full)
-        splash = z.read(files["splash20.xml"])
-        out["xml_SPLASH_SCREEN_CONFIG"] = out["xml_SPLASH_SCREEN_CONFIG_V2"] = splash
+        splash = z.read(files[layout])
+        out["xml_SPLASH_SCREEN_CONFIG_V2" if GAME == 12 else "xml_SPLASH_SCREEN_CONFIG"] = splash
         out["db_EN_US"] = language_database(out["lang_BOOTSTRAP_EN_US"])
         for tag in re.findall(r"<resource [^>]*/>", splash.decode()):
             attributes = dict(re.findall(r'(\w+)="([^"]*)"', tag))
             if attributes.get("value") in files:
                 out[attributes["name"]] = z.read(files[attributes["value"]])
-    out.update({name: data for name, (_, data) in look19.images().items()})  # 19's art
+    if GAME == 13:
+        out.update({name: data for name, (_, data) in look19.images().items()})  # 19's art
+    # Only the smaller of each backdrop pair ships; use it for the larger too.
     for name in [n for n in out if n.endswith("_1024")]:
         out.setdefault(name.removesuffix("1024") + "2048", out[name])
     if "bgloginflow_BACKGROUND_2048" in out:
@@ -151,8 +159,9 @@ def xml_skeleton(name: str) -> bytes:
 
 def game_database() -> bytes:
     """proto_*: an empty database with every table the client's SQL declares."""
-    with zipfile.ZipFile(APK) as z:
-        lib = z.read(LIB)
+    apk, engine, _ = GAMES[GAME]
+    with zipfile.ZipFile(apk) as z:
+        lib = z.read(engine)
     path = WORK / "game.db"
     path.unlink(missing_ok=True)
     db = sqlite3.connect(path)
@@ -212,6 +221,30 @@ def add_config_sections(data: bytes) -> bytes:
     return data[:end] + extra + data[end:]
 
 
+def art_sources():
+    """{resource name: image} from content/art.json: artwork the 2019 APK bundles
+    under random file names, matched by hand to the names the client asks for.
+    The file ids are ours to list; the images stay in the APK."""
+    apk = GAMES[12][0]
+    if not apk.is_file():
+        return {}
+    with zipfile.ZipFile(apk) as z:
+        return {name: z.read(BUNDLED + ident)
+                for name, ident in json.loads((ROOT / "content" / "art.json").read_text()).items()}
+
+
+def probe_art(name):
+    """FM19_PROBE_ART=<file of names>: draw each listed image as its own solid
+    colour, to find out which name a screen draws where."""
+    listing = os.environ.get("FM19_PROBE_ART")
+    names = Path(listing).read_text().split() if listing else []
+    if name not in names:
+        return None
+    n = names.index(name)
+    r, g, b = colorsys.hsv_to_rgb(n * 0.6180339887 % 1, 0.9 if n % 2 else 0.6, 1 if n % 3 else 0.7)
+    return png(32, 32, (int(r * 255), int(g * 255), int(b * 255), 255))
+
+
 def placeholder(name):
     if name.startswith("xml_") and name != "xml_MISSINGCHARMAP":
         return xml_skeleton(name)
@@ -226,38 +259,51 @@ def placeholder(name):
         # banners get a flat colour to show where they are.
         if name == "taptobegin_BANNER":      # yellow, as in the original
             return png(360, 40, (243, 240, 25, 255), border=(214, 214, 34, 255))
-        if "BUTTON" in name.upper():
+        if name.startswith("common_LIST_BUTTON"):
             return png(8, 8, (20, 40, 90, 220))
         return png(8, 8, (255, 255, 255, 40 if "SPINNER" in name else 0))
     return None
 
 
 def main():
+    """gather_content.py [--game 12|13] [trace log ...]"""
+    global GAME, WORK
+    args = sys.argv[1:]
+    if args[:1] == ["--game"]:
+        GAME, args = int(args[1]), args[2:]
+    WORK = SHARED / str(GAME)
     WORK.mkdir(parents=True, exist_ok=True)
-    (WORK / "custom").mkdir(exist_ok=True)
+    (SHARED / "custom").mkdir(exist_ok=True)
     (WORK / "files").mkdir(exist_ok=True)
     listing = WORK / "names.txt"
     names = set(listing.read_text().split()) if listing.is_file() else set()
-    for log in sys.argv[1:]:
+    for log in args:
         for m in re.finditer(r"FM19\s*: res (\S+)", Path(log).read_text(errors="replace")):
             names.add(SUFFIX.sub("", m[1]))
     apk = apk_sources()
-    names |= apk.keys()                         # the splash screen needs these first
+    art, drawn = art_sources(), draw_ui.images()
+    # The splash screen needs the APK's first; artwork of our own is listed even
+    # before a trace has seen the client ask for it.
+    names |= apk.keys() | art.keys() | drawn.keys()
     listing.write_text("\n".join(sorted(names)) + "\n")
     # Files written for this project (content/, in git) and local ones (work/).
-    custom = {p.name: p.read_bytes() for folder in (WORK / "custom", ROOT / "content")
-              for p in folder.iterdir() if not p.name.endswith(("_additions.xml", ".properties"))}
+    # Later folders win: content/<game>/ overrides content/ for one version.
+    custom = {p.name: p.read_bytes() for folder in (SHARED / "custom", ROOT / "content", ROOT / "content" / str(GAME))
+              if folder.is_dir() for p in folder.iterdir()
+              if p.is_file() and not p.name.endswith(("_additions.xml", ".properties", ".json"))}
     for key, data in list(custom.items()):      # same files under 13.0's version tag
         custom.setdefault(re.sub(r"_V6$", "_V1", re.sub(r"^v6_", "v1_", key)), data)
     donor = donor_sources(names - apk.keys() - custom.keys())
     wanted, origin, missing, sources = [], {}, [], {}
     for name in sorted(names):
-        for label, source in (("custom", custom), ("apk", apk), ("donor", donor)):
+        for label, source in (("custom", custom), ("drawn", drawn), ("art", art), ("apk", apk), ("donor", donor)):
             if name in source:
                 data = source[name]
                 break
         else:
             label, data = "placeholder", placeholder(name)
+        if probe := probe_art(name):
+            data, label = probe, "probe"
         if data is None:
             missing.append(name)
             continue
@@ -269,10 +315,10 @@ def main():
         origin[label] = origin.get(label, 0) + 1
         sources[name] = label
     (WORK / "wanted.txt").write_text("\n".join(wanted) + "\n")
-    subprocess.run([sys.executable, ROOT / "tools" / "make_manifest.py", WORK / "wanted.txt"], check=True,
+    subprocess.run([sys.executable, ROOT / "tools" / "make_manifest.py", str(GAME), WORK / "wanted.txt"], check=True,
                    stdout=subprocess.DEVNULL)
     (WORK / "origin.json").write_text(json.dumps(sources, indent=1))
-    print(f"{len(names)} names: {origin}, {len(missing)} unresolved")
+    print(f"game {GAME}: {len(names)} names: {origin}, {len(missing)} unresolved")
     print(" ".join(missing))
 
 

@@ -329,8 +329,9 @@ def patch_nsc(data: bytes, server: str) -> bytes:
 
 
 def look_of_19():
-    """{path in the APK: data} that puts 19's art on the bundled loading screen."""
-    return {BUNDLED + ident: data for ident, data in look19.images().values()}
+    """{path in the APK: data} for 19's launcher icon and the art on the bundled
+    loading screen."""
+    return {**look19.icons(), **{BUNDLED + ident: data for ident, data in look19.images().values()}}
 
 
 def find_build_tools():

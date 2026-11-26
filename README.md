@@ -38,13 +38,20 @@ unless noted here.
 
 * Put the APK at `apk/13/original.apk`. With `apk/original.apk` (12.4.02) also
   present, the loading and login screens keep 20's layout with 19's art, both
-  bundled in the built APK and served as content (`tools/look19.py`). Other textures are still mostly blank;
+  bundled in the built APK and served as content (`tools/look19.py`). The app
+  also takes 19's launcher icon. Other textures are still mostly blank;
   12.4.02 bundles about 600 images under random names, to be matched to the
   names the game asks for (contact sheets make that practical).
 * Extract the engine for the analysis tool:
   `unzip apk/13/original.apk lib/arm64-v8a/libFIFAMobileNeon.so` and move it to
   `work/v13/lib/`. `tools/elf64.py` reads it; the other decompiler and startup
   trace tools are still 32-bit only.
+* One server serves both games: it reads the client's version from the request
+  that asks for settings and points it at that version's content
+  (`server/content/12/` or `13/`). Publish each with
+  `tools/gather_content.py --game 12` or `13` (the default). Files that differ
+  between versions go in `content/12/` and `content/13/`. `FM19_GAME=12
+  tools/run.sh` launches a 12.4.02 build made on `main`.
 * Build: `python3 tools/build_apk.py --skip-engine-load`, then install
   `work/fm19-private-64.apk`. `tools/run.sh 75 --install` does it for Waydroid.
   `--trace` logs resource lookups.
@@ -148,7 +155,20 @@ Manifest (`server/content/manifest-<crc>.db`, plain SQLite):
 
 ## Interface files and text
 
-`content/component_TAPTOPLAY` is the login screen's button, a layout in the
+`content/art.json` maps names the client asks for to images the 12.4.02 APK
+bundles under random file names (used for both versions). To find out what a
+screen draws where, set `FM19_PROBE_ART=<file of names>` for
+`gather_content.py`: each listed image is published as its own colour.
+
+Pieces the client stretches or turns (title bar, buttons, slider, account icons,
+loading ball) are drawn at screen size by `tools/draw_ui.py` (needs Pillow),
+after screenshots of the original. Put the same names in a probe list to move or
+add one.
+
+On Waydroid, `pm clear` on 12.4.02 leaves it asking for a storage permission it
+does not declare; reinstalling (`FM19_GAME=12 tools/run.sh 60 --install`) cures it.
+
+`content/<version>/component_TAPTOPLAY` is the login screen's button, a layout in the
 client's own XML: `<element bind-type=...>` nodes, `${...}` expressions and
 `<eval>`. Things learnt writing it:
 

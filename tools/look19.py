@@ -34,3 +34,16 @@ def images():
             if data:
                 out[name] = (ident, data)
     return out
+
+
+def icons():
+    """{path in the 13.0 APK: 2019 data} for the launcher icon (plain, round and
+    the adaptive layers). Both APKs keep them under the same resource names."""
+    if not APK_19.is_file():
+        return {}
+    with zipfile.ZipFile(APK) as new, zipfile.ZipFile(APK_19) as old:
+        names = [n for n in new.namelist() if re.fullmatch(r"res/mipmap-[\w-]+/ic_launcher\w*\.png", n)]
+        missing = set(names) - set(old.namelist())
+        if not names or missing:
+            raise SystemExit(f"launcher icons do not line up between the APKs: {sorted(missing)}")
+        return {n: old.read(n) for n in names}
