@@ -1,4 +1,4 @@
-# FIFA Mobile 19 (12.4.02) private server
+# FM19 (12.4.02) private server effort
 
 Goal: make the defunct 2019 Android game launch and be playable against a local
 server.
