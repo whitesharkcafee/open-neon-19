@@ -1,0 +1,77 @@
+"""A new manager's squad, from the original player database in the local mirror.
+
+Reply to game/user/roster: com.ea.fifa.generated.player.RosterLineup
+    1 roster: Roster {1 cardList: PlayerCard, 2 nextPlayerCardId}
+    2 lineup: Lineup        3 lineups: Lineups {1 lineupsList, 2 nextLineupId, 3 activeLineupsList}
+    PlayerCard   1 id, 2 cardDefId, 4 xp, 5 level, 6 rank, 7 isLocked
+    Lineup       1 slotList: LineupSlot, 2-5 team/att/mid/def rating, 9 total, 10 lineupId,
+                 11 name, 12 category, 13 gameplanId
+    LineupSlot   1 type, 2 card        ActiveLineup   1 type, 2 lineupId
+"""
+import sqlite3
+from pathlib import Path
+
+import rpc
+
+MIRROR = Path(__file__).resolve().parent.parent / "work" / "cdn2018"
+FORMATION = 8                   # "4-3-3" in proto_FORMATIONS
+# Its eleven positions (the client's position numbers: 0 keeper ... 27 left wing).
+POSITIONS = (0, 3, 4, 6, 7, 13, 14, 15, 23, 25, 27)
+# Cards are listed under the central position of the slots that come in pairs.
+PLAYS = {1: 0, 4: 5, 6: 5, 9: 10, 11: 10, 13: 14, 15: 14, 17: 18, 19: 18, 24: 25, 26: 25}
+RATING = 53                     # what a new account starts with in screenshots
+
+
+def mirrored(name: str) -> Path:
+    """The mirrored file the original manifest lists under this resource name."""
+    db = sqlite3.connect(f"file:{MIRROR / 'fm19.sqlite'}?mode=ro", uri=True)
+    row = db.execute("SELECT src FROM resources WHERE name = ?", (name,)).fetchone()
+    db.close()
+    return MIRROR / "files" / row[0]
+
+
+def gameplan() -> int:
+    """The id of a gameplan played in our formation (0 if none is listed)."""
+    fields = rpc.decode(mirrored("proto_GAMEPLANS").read_bytes())[0]
+    plans = [dict(value) for number, value in fields if number == 1]
+    return next((plan[1] for plan in plans if plan.get(3) == FORMATION), 0)
+
+
+def pick() -> list:
+    """[(position, card definition id, rating)], one per position, no player twice."""
+    db = sqlite3.connect(f"file:{mirrored('proto_PLAYERS')}?mode=ro", uri=True)
+    chosen, players = [], set()
+    for position in POSITIONS:
+        rows = db.execute("SELECT id, ovr FROM playerCards WHERE position = ? "
+                          "ORDER BY abs(ovr - ?), cardType, id", (PLAYS.get(position, position), RATING))
+        card, rating = next((c, r) for c, r in rows if c % 1000000 not in players)
+        players.add(card % 1000000)        # ids end in the player's own number
+        chosen.append((position, card, rating))
+    db.close()
+    return chosen
+
+
+def card(number: int, definition: int) -> bytes:
+    return (rpc.integer(1, number) + rpc.integer(2, definition) + rpc.integer(4, 0) + rpc.integer(5, 1)
+            + rpc.integer(6, 0) + rpc.integer(7, 0))
+
+
+def roster_lineup() -> bytes:
+    squad = pick()
+    roster = b"".join(rpc.group(1, card(n, definition)) for n, (_, definition, _) in enumerate(squad, 1))
+    roster += rpc.integer(2, len(squad) + 1)
+
+    def average(low, high):
+        ratings = [r for p, _, r in squad if low <= p <= high]
+        return round(sum(ratings) / len(ratings))
+
+    lineup = b"".join(rpc.group(1, rpc.integer(1, position) + rpc.group(2, card(n, definition)))
+                      for n, (position, definition, _) in enumerate(squad, 1))
+    overall = average(0, 27)
+    for number, value in ((2, overall), (3, average(20, 27)), (4, average(9, 19)), (5, average(0, 8)),
+                          (9, overall), (10, 1)):
+        lineup += rpc.integer(number, value)
+    lineup += rpc.blob(11, "4-3-3") + rpc.integer(12, 0) + rpc.integer(13, gameplan())
+
+    lineups = rpc.group(1, lineup) + rpc.integer(2, 2) + rpc.group(3, rpc.integer(1, 0) + rpc.integer(2, 1))
+    return rpc.group(1, roster) + rpc.group(2, lineup) + rpc.group(3, lineups)

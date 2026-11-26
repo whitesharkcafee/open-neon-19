@@ -15,6 +15,7 @@ import colorsys
 import json
 import os
 import re
+import shutil
 import sqlite3
 import struct
 import subprocess
@@ -26,6 +27,7 @@ from pathlib import Path
 
 import draw_ui
 import look19
+import original
 
 ROOT = Path(__file__).resolve().parent.parent
 SHARED = ROOT / "work" / "content"
@@ -133,6 +135,45 @@ def language_database(bootstrap: bytes) -> bytes:
     db.commit()
     db.close()
     return path.read_bytes()
+
+
+def add_strings(database: Path, extra: bytes) -> bytes:
+    """The original language database, plus keys it does not have (the 2019 APK
+    is six months newer than the mirrored content, and a few strings are ours)."""
+    path = WORK / "language_merged.db"
+    shutil.copyfile(database, path)
+    (WORK / "language_extra.db").write_bytes(extra)
+    db = sqlite3.connect(path)
+    db.execute("ATTACH DATABASE ? AS extra", (str(WORK / "language_extra.db"),))
+    db.execute("INSERT INTO db_EN_US (id, data) SELECT id, data FROM extra.db_EN_US "
+               "WHERE id NOT IN (SELECT id FROM db_EN_US)")
+    db.commit()
+    db.close()
+    return path.read_bytes()
+
+
+def originals(names, apk):
+    """What the mirrored 2019 content provides (version 12): manifest lines for
+    files served from the mirror, replacements for those the client cannot read
+    as they are, and the names covered. The APK's own files come first."""
+    listed = original.entries() if GAME == 12 else {}
+    if not listed:
+        return [], {}, set()
+    for name in names - listed.keys():
+        if (older := original.older_name(name)) in listed:
+            listed[name] = listed[older]
+    for name in apk.keys() - {"db_EN_US"}:      # the language database is the exception
+        listed.pop(name, None)
+    # Our client opens databases without a key, so serve them decrypted.
+    locked = {name: entry[0] for name, entry in listed.items()
+              if name.startswith("db_") and original.encrypted(entry[0])}
+    plain = original.decrypted(set(locked.values()))
+    replaced = {name: plain[src].read_bytes() for name, src in locked.items() if name in names}
+    if "db_EN_US" in replaced:
+        replaced["db_EN_US"] = add_strings(plain[locked["db_EN_US"]], apk["db_EN_US"])
+    lines = [f"{name}\tcdn:{src}\t{length}\t{crc}" for name, (src, length, crc) in listed.items()
+             if name not in locked]
+    return lines, replaced, set(listed)
 
 
 def xml_skeleton(name: str) -> bytes:
@@ -284,7 +325,7 @@ def main():
     art, drawn = art_sources(), draw_ui.images()
     # The splash screen needs the APK's first; artwork of our own is listed even
     # before a trace has seen the client ask for it.
-    names |= apk.keys() | art.keys() | drawn.keys()
+    names |= apk.keys() | art.keys() | drawn.keys() | {"component_SEASONAL"}    # named in our config
     listing.write_text("\n".join(sorted(names)) + "\n")
     # Files written for this project (content/, in git) and local ones (work/).
     # Later folders win: content/<game>/ overrides content/ for one version.
@@ -293,10 +334,23 @@ def main():
               if p.is_file() and not p.name.endswith(("_additions.xml", ".properties", ".json"))}
     for key, data in list(custom.items()):      # same files under 13.0's version tag
         custom.setdefault(re.sub(r"_V6$", "_V1", re.sub(r"^v6_", "v1_", key)), data)
-    donor = donor_sources(names - apk.keys() - custom.keys())
+    lines, replaced, covered = originals(names, apk)
+    donor = donor_sources(names - apk.keys() - custom.keys() - covered)
     wanted, origin, missing, sources = [], {}, [], {}
+    for line in lines:
+        name = line.partition("\t")[0]
+        if probe_art(name):
+            covered.discard(name)               # probed below instead
+            continue
+        wanted.append(line)
+        sources[name] = "original"
+    if lines:
+        origin["original"] = len(wanted)
     for name in sorted(names):
-        for label, source in (("custom", custom), ("drawn", drawn), ("art", art), ("apk", apk), ("donor", donor)):
+        if name in sources:
+            continue
+        for label, source in (("original", replaced), ("custom", custom), ("drawn", drawn), ("art", art),
+                              ("apk", apk), ("donor", donor)):
             if name in source:
                 data = source[name]
                 break

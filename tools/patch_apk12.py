@@ -5,6 +5,7 @@
 
 * adds the large splash backdrops its layout asks for but the APK lacks
 * adds the menu music helper (tools/menu_music.py)
+* stops the menu calling into the match engine, which is not running
 
 Then aligns and signs it again with the project key. Safe to run twice.
 """
@@ -19,6 +20,19 @@ import menu_music
 ROOT = Path(__file__).resolve().parent.parent
 BUNDLED = "assets/Data/DynamicAssets/android/"
 SERVER = "http://127.0.0.1:8019"
+ENGINE = "lib/armeabi-v7a/libFIFAMobileNeon.so"
+# Entering the menu starts the first match's download through the match engine,
+# which is never started (build_apk.py --skip-engine-load): return instead.
+FIRST_MATCH_AT = 0x780850
+FIRST_MATCH_OLD = bytes.fromhex("f04f2de934d04de2")      # push {r4-fp, lr}; sub sp, sp, #0x34
+FIRST_MATCH_NEW = bytes.fromhex("0000a0e31eff2fe1")      # mov r0, #0; bx lr
+
+
+def patch_first_match(data: bytes) -> bytes:
+    found = data[FIRST_MATCH_AT:FIRST_MATCH_AT + 8]
+    if found not in (FIRST_MATCH_OLD, FIRST_MATCH_NEW):
+        raise SystemExit("first match download not found at the expected offset")
+    return data[:FIRST_MATCH_AT] + FIRST_MATCH_NEW + data[FIRST_MATCH_AT + 8:]
 
 
 def main():
@@ -47,6 +61,8 @@ def main():
                 data = src.read(info)
                 if info.filename == "AndroidManifest.xml" and not hooked:
                     data = menu_music.hook_manifest(data)
+                elif info.filename == ENGINE:
+                    data = patch_first_match(data)
                 dst.writestr(info, data)
             for name, (data, compression) in added.items():
                 dst.writestr(name, data, compression)

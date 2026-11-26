@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The menu's seasonal layout (Application.seasonalBinding in the system
+     config). Nothing seasonal is on, so it is empty. -->
+<view>
+    <element bind-type="zinc.ui.element.Container" width="1" height="1"/>
+</view>

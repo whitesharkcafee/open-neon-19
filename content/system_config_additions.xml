@@ -5,7 +5,9 @@
     <var name="resumeUpdateSleepDuration" value="1800"/>
     <var name="resumeUpdateRetryCount" value="3"/>
     <var name="mapArtVersion" value="1"/>
-    <var name="seasonalBinding" value=""/>
+    <!-- A seasonal layout for the menu. It must name one that exists: with an empty
+         name the menu waits for it forever. -->
+    <var name="seasonalBinding" value="component_SEASONAL"/>
 </Application>
 <Username>
     <var name="max_characters" value="15"/>

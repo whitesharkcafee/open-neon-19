@@ -175,7 +175,18 @@ music lives in audio banks that are lost, so a small Java helper
 (`tools/java/`, needs a JDK) plays this file instead, from the moment the server
 creates the player's session until the game is closed, and only while the game is
 on screen. `build_apk.py` includes it in 13.0.03; add it to a 12.4.02 APK with
-`tools/patch_apk12.py`.
+`tools/patch_apk12.py`. Version 12 served with the original content (below)
+plays the real music, so the server leaves the helper silent there.
+
+## Original content (12.4.02)
+
+EA's server still holds the October 2018 beta content of FIFA Mobile 19. Its
+list is `http://eaassets-a.akamaihd.net/fifa/u/f/fm19/beta/d/Qwl5mV2BZD?platform=Android`,
+an encrypted database. Decrypt it to `work/cdn2018/fm19.sqlite` with
+`tools/decrypt_db.py` (needs `unicorn` and `pyelftools`), then fetch what it
+lists with `tools/mirror_cdn.py work/cdn2018/fm19.sqlite <base URL>`.
+`gather_content.py --game 12` then publishes those files, and the server builds
+the squad from the original player database. None of it is distributed here.
 
 `content/<version>/component_TAPTOPLAY` is the login screen's button, a layout in the
 client's own XML: `<element bind-type=...>` nodes, `${...}` expressions and

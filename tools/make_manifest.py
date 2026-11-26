@@ -44,6 +44,10 @@ def main():
             name, _, source = line.partition("\t")
             if not name:
                 continue
+            if source.startswith("cdn:"):       # mirrored file: "cdn:<id>\tlength\tcrc"
+                src, length, crc = source[4:].split("\t")
+                rows.append((name, "cdn/" + src, int(length), int(crc)))
+                continue
             length = crc = 1
             if source:
                 data = Path(source).read_bytes()

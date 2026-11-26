@@ -24,6 +24,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import rpc
+import squad
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import make_manifest  # noqa: E402
@@ -33,6 +34,7 @@ RESPONSES = HERE / "responses"
 LOG = HERE / "logs" / "requests.jsonl"
 DATA = HERE / "data"
 CONTENT = HERE / "content"
+MIRROR = HERE.parent / "work" / "cdn2018" / "files"     # tools/mirror_cdn.py
 
 
 publishing = threading.Lock()
@@ -63,7 +65,9 @@ MUSIC = HERE.parent / "music" / "menu.mp3"      # your own copy; not distributed
 
 
 def create_session(game: int) -> bytes:
-    in_menu.add(game)
+    # With the original content a 12.4 client plays its own music.
+    if not (game == 12 and (squad.MIRROR / "fm19.sqlite").is_file()):
+        in_menu.add(game)
     return rpc.session("fm19-session")
 
 
@@ -80,7 +84,14 @@ def music(route: str, query: dict):
     return None
 
 
-HANDLERS = {"system/settings": settings, "system/settings/authenticated": settings,
+def user_roster(game: int) -> bytes:
+    # Version 12 only so far, and only with the original data mirrored.
+    if game == 12 and (squad.MIRROR / "fm19.sqlite").is_file():
+        return squad.roster_lineup()
+    return b""
+
+
+HANDLERS = {"user/roster": user_roster, "system/settings": settings, "system/settings/authenticated": settings,
             "system/session/create": create_session,
             "telemetry/logNonSessionEvent": lambda game: b""}      # nothing to answer
 
@@ -133,8 +144,11 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200 if data is not None else 404, "application/octet-stream", data or b"")
             return
         if route.startswith("static/"):
-            f = (CONTENT / route.removeprefix("static/")).resolve()
-            known = f.is_relative_to(CONTENT) and f.is_file()
+            root, wanted = CONTENT, route.removeprefix("static/")
+            if mirrored := re.fullmatch(r"\d+/cdn/(.+)", wanted):
+                root, wanted = MIRROR, mirrored[1]
+            f = (root / wanted).resolve()
+            known = f.is_relative_to(root.resolve()) and f.is_file()
             reply = f.read_bytes() if known else b""
             status, content_type = 200 if known else 404, "application/octet-stream"
         elif route.endswith("game/batch"):
