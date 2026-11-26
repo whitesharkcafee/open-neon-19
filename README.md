@@ -14,7 +14,7 @@ bring your own APK. Not affiliated with or endorsed by EA or FIFA.
 | EA Nimble SDK: environment, device id, token check, persona | answered |
 | Backend RPC and `game/system/settings` | answered and applied |
 | Content manifest and downloads | works with a manifest we write |
-| Match engine data | **skipped** with `--skip-engine-load`; none of it is usable yet |
+| Match engine data | **skipped** by the build; none of it is usable yet |
 | Configuration files, language and player databases | pass, mostly with empty stand-ins |
 | Loading screen | completes |
 | Login screen | **shown**, with a recreated "tap to play" button |
@@ -22,7 +22,7 @@ bring your own APK. Not affiliated with or endorsed by EA or FIFA.
 | Account creation or login, menus, squad | not reached |
 | Matches | blocked on engine data |
 
-Without `--skip-engine-load` startup stops at the attribute database: an empty
+With `--load-engine` startup stops at the attribute database: an empty
 file hangs the loader, and the newer game's (64-bit) one crashes it. Newer
 animation packs have not been seen being parsed.
 
@@ -52,7 +52,7 @@ unless noted here.
   `tools/gather_content.py --game 12` or `13` (the default). Files that differ
   between versions go in `content/12/` and `content/13/`. `FM19_GAME=12
   tools/run.sh` launches a 12.4.02 build made on `main`.
-* Build: `python3 tools/build_apk.py --skip-engine-load`, then install
+* Build: `python3 tools/build_apk.py`, then install
   `work/fm19-private-64.apk`. `tools/run.sh 75 --install` does it for Waydroid.
   `--trace` logs resource lookups.
 * State (2026-11-26), on an arm64 phone (Android 16): 19's art on the loading
@@ -90,7 +90,7 @@ one before the death. Rebuild without `--debuggable` afterwards.
 
 ## Use
 
-    python3 tools/build_apk.py --trace --skip-engine-load   # current working build
+    python3 tools/build_apk.py --trace                      # current working build
     tools/run.sh 40 --install           # first time; later just tools/run.sh
 
 * The game reaches the server at `127.0.0.1:8019` through `adb reverse`, which
@@ -145,8 +145,8 @@ Manifest (`server/content/manifest-<crc>.db`, plain SQLite):
 | `libFIFAMobileNeon.so` | RPC response checksum verifier returns true |
 | `libFIFAMobileNeon.so` | RPC obfuscation flag is forced off |
 | `libFIFAMobileNeon.so` | `sqlite3_key` does nothing, so databases are plain SQLite |
-| `libFIFAMobileNeon.so` | only with `--skip-engine-load`: the engine data loader returns at once |
-| `libFIFAMobileNeon.so` | only with `--skip-engine-load`: startup is told the engine's startup assets are ready |
+| `libFIFAMobileNeon.so` | unless `--load-engine`: the engine data loader returns at once |
+| `libFIFAMobileNeon.so` | unless `--load-engine`: startup is told the engine's startup assets are ready |
 | `classes.dex` | Nimble director URLs point to the server |
 | `libcrashlytics.so` (13.0.03 branch) | the native crash reporter does not start |
 | engine (13.0.03 branch) | EA's crash handler no longer replaces a thread's signal stack |

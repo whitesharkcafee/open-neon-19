@@ -104,7 +104,7 @@ def relocate_storage_path(data: bytearray):
                      0x91000022 | (len(path) - 1) << 10)                            # add x2, x1, #length
 
 
-# --skip-engine-load (experiment): do not load the match engine's data at startup
+# Unless --load-engine: do not load the match engine's data at startup
 # (attribute databases, set plays, cameras, animation...). We have no files known
 # to work, so nothing beyond the menus' front end can depend on it.
 ENGINE_LOAD = 0x932DF0
@@ -360,8 +360,8 @@ def main():
     ap.add_argument("--build-tools", default=find_build_tools(),
                     help="Android SDK build-tools directory (zipalign, apksigner)")
     ap.add_argument("--trace", action="store_true", help="log resource lookups to logcat (needs clang)")
-    ap.add_argument("--skip-engine-load", action="store_true",
-                    help="experiment: start without loading the match engine's data")
+    ap.add_argument("--load-engine", dest="skip_engine_load", action="store_false",
+                    help="load the match engine's data; without it startup ends in a connection error")
     ap.add_argument("--bare", action="store_true",
                     help="control build: new id and server address only, no changes to engine behaviour")
     ap.add_argument("--crash-log", action="store_true",

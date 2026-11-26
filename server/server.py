@@ -80,7 +80,7 @@ def music(route: str, query: dict):
     return None
 
 
-HANDLERS = {"system/settings": launch_settings, "system/settings/authenticated": settings,
+HANDLERS = {"system/settings": settings, "system/settings/authenticated": settings,
             "system/session/create": create_session,
             "telemetry/logNonSessionEvent": lambda game: b""}      # nothing to answer
 
@@ -105,7 +105,10 @@ def batch_reply(body: bytes, status: int, game: int):
         payload = canned(b["path"], ".bin")
         route = b["path"].removeprefix("game/")
         if payload is None and route in HANDLERS:
-            payload = HANDLERS[route](game)
+            # Batch 0 opens a launch: publish then, and answer any later request
+            # for the settings with the same manifest.
+            launch = batch_id == 0 and route == "system/settings"
+            payload = (launch_settings if launch else HANDLERS[route])(game)
         replies.append((status, payload or b""))
         summary.append({"path": b["path"], "payload_hex": b["payload"].hex(),
                         "obfuscated": b["obfuscated"], "known": payload is not None})
