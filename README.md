@@ -188,6 +188,11 @@ lists with `tools/mirror_cdn.py work/cdn2018/fm19.sqlite <base URL>`.
 `gather_content.py --game 12` then publishes those files, and the server builds
 the squad from the original player database. None of it is distributed here.
 
+The main menu opens with this content. The profile (`server/users.py`, kept in
+`server/users.db`) holds the manager's name; currencies, store, season and most
+other replies are still empty, and `tools/patch_apk12.py` patches the engine
+around them, so the top bar shows no balances.
+
 `content/<version>/component_TAPTOPLAY` is the login screen's button, a layout in the
 client's own XML: `<element bind-type=...>` nodes, `${...}` expressions and
 `<eval>`. Things learnt writing it:

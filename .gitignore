@@ -17,5 +17,8 @@ fonts/
 # your own music for the menu
 /music/
 
+# the players of this server
+server/users.db
+
 # decompiler output: derived from EA code, never commit
 decomp/

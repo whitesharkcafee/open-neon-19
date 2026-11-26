@@ -25,6 +25,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import rpc
 import squad
+import users
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import make_manifest  # noqa: E402
@@ -91,7 +92,11 @@ def user_roster(game: int) -> bytes:
     return b""
 
 
-HANDLERS = {"user/roster": user_roster, "system/settings": settings, "system/settings/authenticated": settings,
+def user_load(game: int) -> bytes:
+    return users.load() if game == 12 else b""
+
+
+HANDLERS = {"user/load": user_load, "user/roster": user_roster, "system/settings": settings, "system/settings/authenticated": settings,
             "system/session/create": create_session,
             "telemetry/logNonSessionEvent": lambda game: b""}      # nothing to answer
 
@@ -115,6 +120,8 @@ def batch_reply(body: bytes, status: int, game: int):
     for b in batches:
         payload = canned(b["path"], ".bin")
         route = b["path"].removeprefix("game/")
+        if route == "user/name/set":
+            payload = users.set_name(b["payload"])
         if payload is None and route in HANDLERS:
             # Batch 0 opens a launch: publish then, and answer any later request
             # for the settings with the same manifest.
