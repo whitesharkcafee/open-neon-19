@@ -6,7 +6,8 @@ cd "$(dirname "$0")/.."
 mkdir -p work
 export ANDROID_SERIAL="${ANDROID_SERIAL:-192.168.240.112:5555}"
 wait_s="${1:-40}"
-pkg=com.ea.gp.fifamobile
+pkg=com.openneon.fifamobile
+activity=com.ea.gp.fifamobile.FifaMainActivity    # classes keep their package
 
 if waydroid status | grep -q STOPPED; then
     setsid waydroid session start >work/waydroid-session.log 2>&1 &
@@ -29,13 +30,13 @@ ss -ltn | grep -q '127.0.0.1:8019 ' || { setsid python3 server/server.py >work/s
 
 timeout 10 adb shell am force-stop $pkg
 if [ "${2:-}" = "--install" ]; then
-    timeout 90 adb install --no-incremental -r work/fm19-private.apk || exit 1
+    timeout 90 adb install --no-incremental -r -g work/fm19-private-64.apk || exit 1
 fi
 timeout 10 adb reverse tcp:8019 tcp:8019 >/dev/null || exit 1
 mkdir -p server/logs
 : >server/logs/requests.jsonl
 timeout 10 adb logcat -c
-timeout 20 adb shell am start -W -n $pkg/.FifaMainActivity | grep Status
+timeout 20 adb shell am start -W -n $pkg/$activity | grep Status
 sleep "$wait_s"
 python3 -c 'import json
 for l in open("server/logs/requests.jsonl"):

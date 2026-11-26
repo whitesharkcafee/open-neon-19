@@ -124,6 +124,13 @@ def build_response(replies, first_contact: bool = False) -> bytes:
     return b"".join(out)
 
 
+def session(token: str) -> bytes:
+    """com.playfish.kiwi.model.system.CreateSessionResult:
+    1: session, 2: lowSpecWarningActivated, 3: lowSpecWarningPopupShown,
+    4: isDeviceAboveMinSpec."""
+    return blob(1, token) + integer(2, 0) + integer(3, 0) + integer(4, 1)
+
+
 def system_settings(values: dict) -> bytes:
     """com.playfish.kiwi.model.system.SystemSettings:
     1: SystemSetting (repeated group) {1: name, 2: value}."""

@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Build a FIFA Mobile 19 APK that talks to a private server.
+"""Build the arm64 FIFA Mobile 13.0.03 APK that talks to a private server.
 
-Six edits, then zipalign and sign:
+Edits, then zipalign and sign:
   * libFIFAMobileNeon.so: backend ("fuel") base URL -> private server
-  * libFIFAMobileNeon.so: RPC response checksum check always passes
-  * libFIFAMobileNeon.so: RPC obfuscation stays off
+  * libFIFAMobileNeon.so: RPC checksum and obfuscation settings stay off
   * libFIFAMobileNeon.so: downloaded databases are read unencrypted
   * classes.dex: Nimble director URLs (live/int/stage) -> private server
   * network_security_config.xml: allow cleartext HTTP to the server's host
-All replacements keep the original byte length.
+  * manifest, resources, engine: application id -> com.openneon.fifamobile
+Binary patches keep the original byte length.
 """
 import argparse
 import hashlib
@@ -22,11 +22,17 @@ import zlib
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from hooks import branch, patch_hooks
+import look19
+from axml import rename_manifest, rename_resources, set_debuggable
 
 ROOT = Path(__file__).resolve().parent.parent
-LIB = "lib/armeabi-v7a/libFIFAMobileNeon.so"
-OLD = b"https://fm19.prod.fuel.ddns.ea.com"
+APK = ROOT / "apk" / "13" / "original.apk"
+LIB = "lib/arm64-v8a/libFIFAMobileNeon.so"
+BUNDLED = look19.BUNDLED
+OLD = b"https://fm20.prod.fuel.ddns.ea.com"
+OLD_ID = "com.ea.gp.fifamobile"
+# Installed under its own id, next to any official app.
+NEW_ID = "com.openneon.fifamobile"
 
 
 def padded_url(base: str) -> bytes:
@@ -38,113 +44,231 @@ def padded_url(base: str) -> bytes:
     return url + (b"api/fm19" * 5)[:room]
 
 
+def instruction(data: bytearray, at: int, old: int, new: int, what: str):
+    """Replace one instruction, checking that it is the expected one."""
+    found = struct.unpack_from("<I", data, at)[0]
+    if found != old:
+        raise SystemExit(f"{what}: expected {old:#010x} at {at:#x}, found {found:#010x}")
+    struct.pack_into("<I", data, at, new)
+
+
+# RpcService "batch_checksum_enabled": both places that read the setting store
+# false instead, so responses are accepted without the secret CRC.
+CHECKSUM_STORES = {0x267C804: 0x3903C288, 0x267F590: 0x3903C268}   # strb w8, [this, #0xf0]
+# RpcService "obfuscation_enabled": likewise forced off. Obfuscated requests use a
+# multiplier that loses bits.
+OBFUSCATION = {0x267C864: (0x12000008, 0x2A1F03E8),   # and w8, w0, #1  -> mov w8, wzr
+               0x267F5F4: (0x12000101, 0x2A1F03E1)}   # and w1, w8, #1  -> mov w1, wzr
+# sqlite3_key: EA encrypts the downloaded databases. We author them ourselves, so
+# make the call succeed without installing a key and serve plain SQLite files.
+SQLITE_KEY_AT = 0x16DED6C
+SQLITE_KEY_HEAD = "f60f1df8f55301a9"                 # str x22, [sp, #-0x30]!; stp x21, x20, ..
+RETURN_0 = (0x52800000, 0xD65F03C0)                   # mov w0, #0; ret
+# The storage directory "Android/data/<id>/", the one place the engine needs the
+# new id. (Its other copy of the old id finds the Java classes, which keep their
+# package.) Loaded by ADRP x1 + ADD x1, then ADD x2, x1, #length for the end.
+STORAGE_SITE = 0x96BC88
+STORAGE_OLD = (0xF0019361, 0x91302421, 0x91008822)
+
+
+def append_code(data: bytearray, blob) -> int:
+    """Put blob in the unused bytes after the code segment, grow the segment over
+    it and return its address (equal to the file offset)."""
+    table, = struct.unpack_from("<Q", data, 0x20)
+    size, count = struct.unpack_from("<HH", data, 0x36)
+    loads = [table + size * i for i in range(count) if struct.unpack_from("<I", data, table + size * i)[0] == 1]
+    offset, vaddr, _, filesz, memsz = struct.unpack_from("<5Q", data, loads[0] + 8)
+    following = struct.unpack_from("<Q", data, loads[1] + 8)[0]
+    at = (offset + filesz + 15) & ~15
+    if callable(blob):                  # code that must be linked for its address
+        blob = blob(at)
+    if offset or vaddr or filesz != memsz or at + len(blob) > following or any(data[at:at + len(blob)]):
+        raise SystemExit("no room after the code segment")
+    data[at:at + len(blob)] = blob
+    struct.pack_into("<2Q", data, loads[0] + 32, at + len(blob), at + len(blob))
+    return at
+
+
+def relocate_storage_path(data: bytearray):
+    """The longer storage path does not fit in place: move it and repoint the load."""
+    found = struct.unpack_from("<3I", data, STORAGE_SITE)
+    if found != STORAGE_OLD:
+        raise SystemExit("storage path load not found: " + " ".join(f"{w:#010x}" for w in found))
+    path = f"Android/data/{NEW_ID}/".encode() + b"\0"
+    at = append_code(data, path)
+    pages = (at >> 12) - (STORAGE_SITE >> 12)
+    struct.pack_into("<3I", data, STORAGE_SITE,
+                     0x90000001 | (pages & 3) << 29 | (pages >> 2 & 0x7FFFF) << 5,   # adrp x1, page
+                     0x91000021 | (at & 0xFFF) << 10,                               # add x1, x1, #low
+                     0x91000022 | (len(path) - 1) << 10)                            # add x2, x1, #length
+
+
+# --skip-engine-load (experiment): do not load the match engine's data at startup
+# (attribute databases, set plays, cameras, animation...). We have no files known
+# to work, so nothing beyond the menus' front end can depend on it.
+ENGINE_LOAD = 0x932DF0
+ENGINE_LOAD_OLD = 0xF81A0FFC    # str x28, [sp, #-0x60]!
+RET = 0xD65F03C0
+# Root._checkBackendStartupAssetsDownloaded: the skipped loader never raises the
+# event it waits for, so report the assets as present.
+ASSETS_READY = 0x2456320
+ASSETS_READY_OLD = 0x39478661   # ldrb w1, [this, #0x1e1]
+MOV_W1_1 = 0x52800021
+
+
+def patch_skip_engine_load(data: bytearray):
+    instruction(data, ENGINE_LOAD, ENGINE_LOAD_OLD, RET, "engine data loader")
+    instruction(data, ASSETS_READY, ASSETS_READY_OLD, MOV_W1_1, "startup asset check")
+
+
+# --trace: log every resource name looked up in the manifest (tag FM19).
+LOOKUP = 0x970F44               # ManifestManager lookup(this, name)
+LOOKUP_OLD = 0xA9BA6FFC         # stp x28, x27, [sp, #-0x60]!
+LOG_PRINT = 0x7C12C0            # __android_log_print (PLT)
+
+
+def branch(at: int, target: int, link: bool = False) -> int:
+    return (0x94000000 if link else 0x14000000) | ((target - at) >> 2) & 0x3FFFFFF
+
+
+def patch_trace(data: bytearray):
+    obj, raw = ROOT / "work" / "trace64.o", ROOT / "work" / "trace64.bin"
+    subprocess.run(["clang", "--target=aarch64-linux-android", "-c", ROOT / "tools" / "trace64.s", "-o", obj], check=True)
+    subprocess.run(["llvm-objcopy", "-O", "binary", "--only-section=.text", obj, raw], check=True)
+    code = bytearray(raw.read_bytes())
+    holes = [i for i in range(0, len(code) - 3, 4) if code[i:i + 4] == bytes(4)]
+    if len(holes) < 2:
+        raise SystemExit("trace code lost its branch placeholders")
+    at = append_code(data, bytes(code))
+    call, back = holes[:2]
+    struct.pack_into("<I", data, at + call, branch(at + call, LOG_PRINT, link=True))
+    struct.pack_into("<I", data, at + back, branch(at + back, LOOKUP + 4))
+    instruction(data, LOOKUP, LOOKUP_OLD, branch(LOOKUP, at), "resource lookup")
+
+
+# --crash-log: install tools/crashlog.c's signal handler when the engine loads.
+JNI_ONLOAD = 0xCDABB0
+JNI_ONLOAD_OLD = 0xD10083FF     # sub sp, sp, #0x20
+CRASH_LOG_IMPORTS = {"__android_log_print": LOG_PRINT, "sigaction": 0x7C17A0, "signal": 0x7C1460,
+                     "dl_iterate_phdr": 0x7C2C10}
+TEXT = (0x7C2F70, 0x7C2F70 + 0x340B740)     # .text
+
+
+def redirect_calls(data: bytearray, targets: dict):
+    """Re-point every B/BL in .text from one address to another."""
+    start, end = TEXT
+    words = memoryview(bytes(data[start:end])).cast("I")
+    count = 0
+    for i, w in enumerate(words):
+        if w & 0x7C000000 == 0x14000000:
+            at = start + 4 * i
+            imm = (w & 0x3FFFFFF) - ((w >> 25 & 1) << 26)
+            if new := targets.get(at + 4 * imm):
+                struct.pack_into("<I", data, at, branch(at, new, link=bool(w >> 31)))
+                count += 1
+    if not count:
+        raise SystemExit("no calls to redirect")
+
+
+def patch_crash_log(data: bytearray):
+    work = ROOT / "work"
+    obj, elf, raw, script = (work / f"crashlog.{e}" for e in ("o", "elf", "bin", "ld"))
+    subprocess.run(["clang", "--target=aarch64-linux-android", "-O1", "-ffreestanding", "-fPIC", "-fno-stack-protector",
+                    "-fno-jump-tables", "-c", ROOT / "tools" / "crashlog.c", "-o", obj], check=True)
+
+    def link(at):
+        script.write_text("SECTIONS { . = %#x; .text : { *(.text.entry) *(.text*) *(.rodata*) } "
+                          "/DISCARD/ : { *(.eh_frame*) *(.comment) *(.note*) } }\n" % at)
+        symbols = dict(CRASH_LOG_IMPORTS, resume=JNI_ONLOAD + 4)
+        subprocess.run(["ld.lld", "-static", "-e", "entry", "-T", script, obj, "-o", elf,
+                        *(f"--defsym={k}={v:#x}" for k, v in symbols.items())], check=True)
+        sections = subprocess.run(["llvm-readelf", "-S", elf], capture_output=True, text=True, check=True).stdout
+        if re.search(r"\.(data|bss|got)\b", sections):
+            raise SystemExit("crash logger needs data that would not be loaded or relocated")
+        subprocess.run(["llvm-objcopy", "-O", "binary", "--only-section=.text", elf, raw], check=True)
+        return raw.read_bytes()
+
+    at = append_code(data, link)
+    symbols = subprocess.run(["llvm-nm", elf], capture_output=True, text=True, check=True).stdout
+    address = {line.split()[2]: int(line.split()[0], 16) for line in symbols.splitlines()}
+    redirect_calls(data, {CRASH_LOG_IMPORTS[n]: address[f"kept_{n}"] for n in ("sigaction", "signal")})
+    instruction(data, JNI_ONLOAD, JNI_ONLOAD_OLD, branch(JNI_ONLOAD, at), "JNI_OnLoad")
+
+
+# EA's ExceptionHandlerUnix moves a thread's signal stack to a buffer of its own.
+# Signals the Android runtime relies on then fail to be delivered on the game's
+# main thread (SIGSEGV from the kernel, no report, random on every launch). Skip
+# the call, so threads keep the signal stack Android gave them.
+SIGNAL_STACK_CALL = 0x392E4B4
+SIGNAL_STACK_OLD = 0x94000000 | ((0x7C2CC0 - SIGNAL_STACK_CALL) >> 2) & 0x3FFFFFF    # bl sigaltstack
+MOV_W0_0 = 0x52800000
+
+
+# Nimble in-app purchase notifications (catalog refreshed, purchases restored,
+# transactions recovered). Their handlers use the store object without checking it
+# exists, and a notification can arrive first: a null dereference during startup.
+# There are no purchases here, so ignore all three.
+STORE_HANDLERS = (0x98B7D0, 0x98B814, 0x98B834)
+STORE_HANDLER_OLD = 0xF81F0FFE  # str x30, [sp, #-0x10]!
+
+
+def patch_engine(data: bytes, server: str, trace: bool, skip_engine: bool, bare: bool, crash_log: bool) -> bytes:
+    if data.count(OLD) != 1:
+        raise SystemExit(f"expected one backend URL, found {data.count(OLD)}")
+    out = bytearray(data.replace(OLD, padded_url(server)))
+    if crash_log:
+        patch_crash_log(out)
+    if bare:                    # control build: only what the new application id needs
+        relocate_storage_path(out)
+        if trace:
+            patch_trace(out)
+        return bytes(out)
+    for at, old in CHECKSUM_STORES.items():
+        instruction(out, at, old, old | 31, "checksum setting")
+    for at, (old, new) in OBFUSCATION.items():
+        instruction(out, at, old, new, "obfuscation setting")
+    if out[SQLITE_KEY_AT:SQLITE_KEY_AT + 8] != bytes.fromhex(SQLITE_KEY_HEAD):
+        raise SystemExit("sqlite3_key not found at the expected offset")
+    struct.pack_into("<2I", out, SQLITE_KEY_AT, *RETURN_0)
+    for at in STORE_HANDLERS:
+        instruction(out, at, STORE_HANDLER_OLD, RET, "store notification handler")
+    instruction(out, SIGNAL_STACK_CALL, SIGNAL_STACK_OLD, MOV_W0_0, "signal stack call")
+    relocate_storage_path(out)
+    if skip_engine:
+        patch_skip_engine_load(out)
+    if trace:
+        patch_trace(out)
+    return bytes(out)
+
+
 NSC = "res/xml/network_security_config.xml"
 CDN = b"http://cdn.skum.eamobile.com"
 DIRECTORS = (b"https://syn-dir.sn.eamobile.com", b"https://director-int.sn.eamobile.com",
              b"https://director-stage.sn.eamobile.com")
 
 
-# RpcService's response verifier (vaddr == file offset in .text). It compares a
-# CRC32 over payload+secret; we do not have the secret.
-VERIFY_AT = 0x23EA21C
-VERIFY_OLD = bytes.fromhex("30482de908d04de20040a0e1")  # push; sub sp; mov r4, r0
-VERIFY_NEW = bytes.fromhex("0100a0e31eff2fe1")          # mov r0, #1; bx lr
+def java_classes(apk: zipfile.ZipFile) -> set:
+    """Dotted names of the classes the DEX files mention."""
+    found = set()
+    for name in apk.namelist():
+        if re.fullmatch(r"classes\d*\.dex", name):
+            found.update(m[1].decode().replace("/", ".")
+                         for m in re.finditer(rb"L(com/ea/gp/fifamobile/[\w$/]+);", apk.read(name)))
+    return found
 
 
-def patch_verify(data: bytes) -> bytes:
-    if data[VERIFY_AT:VERIFY_AT + len(VERIFY_OLD)] != VERIFY_OLD:
-        raise SystemExit("checksum verifier not found at the expected offset")
-    return data[:VERIFY_AT] + VERIFY_NEW + data[VERIFY_AT + len(VERIFY_NEW):]
+# libcrashlytics JniNativeApi.nativeInit: report that it could not start. The
+# reporter cannot reach anyone, and without its signal handler Android logs where
+# a native crash happened.
+REPORTER = "lib/arm64-v8a/libcrashlytics.so"
+REPORTER_INIT = 0x13940
+REPORTER_INIT_OLD = bytes.fromhex("ff8301d1e10302aa")
 
 
-# Both places where RpcService reads "obfuscation_enabled": replace the getBool
-# call with "mov r0, #0". Obfuscated requests use a multiplier that loses bits.
-OBFUSCATION_CALLS = {0x23E3240: "34ff2fe1", 0x23E51D8: "36ff2fe1"}  # blx r4 / blx r6
-MOV_R0_0 = bytes.fromhex("0000a0e3")
-
-
-def patch_obfuscation(data: bytes) -> bytes:
-    for at, old in OBFUSCATION_CALLS.items():
-        if data[at:at + 4] != bytes.fromhex(old):
-            raise SystemExit(f"obfuscation flag read not found at {at:#x}")
-        data = data[:at] + MOV_R0_0 + data[at + 4:]
-    return data
-
-
-# --trace: log every step of every zinc.flow.Flow, and every resource name looked
-# up in the manifest, to logcat (tag FM19).
-TRACE_LOOKUP = 0x7B98D8         # ManifestManager lookup(this, name)
-TRACE_LOOKUP_OLD = "f04f2de9"   # push {r4-r8, sb, sl, fp, lr}
-TRACE_SITE = 0x1B28938          # "blx r6" in Flow's step loop
-TRACE_SITE_OLD = "36ff2fe1"
-TRACE_CAVE = 0x6D40F0           # NearFieldCommunication TX callback (440 bytes)
-TRACE_ROOM = 440
-TRACE_SYMBOLS = {"CAVE": TRACE_CAVE, "LOG_PRINT": 0x4E90CC,
-                 "VT_ASYNC": 0x3C69D64, "VT_SYNC": 0x3C6A4E0, "VT_COND": 0x3C69ECC}
-
-
-def patch_trace(data: bytes) -> bytes:
-    obj, raw = ROOT / "work" / "trace.o", ROOT / "work" / "trace.bin"
-    # The resource logger sits after the step tracer; find where before defining its address.
-    for lookup_at in (0, None):
-        if lookup_at is None:
-            symbols = subprocess.run(["llvm-nm", obj], capture_output=True, text=True, check=True).stdout
-            offset = next(int(l.split()[0], 16) for l in symbols.splitlines() if l.endswith(" lookup"))
-            lookup_at = TRACE_CAVE + offset
-        defines = dict(TRACE_SYMBOLS, LOOKUP=lookup_at)
-        subprocess.run(["clang", "--target=armv7a-linux-androideabi", "-c", ROOT / "tools" / "trace.s", "-o", obj,
-                        *(f"-Wa,-defsym,{k}={v:#x}" for k, v in defines.items())], check=True)
-    subprocess.run(["llvm-objcopy", "-O", "binary", "--only-section=.text", obj, raw], check=True)
-    code = bytearray(raw.read_bytes())
-    relocations = subprocess.run(["llvm-objdump", "-r", obj], capture_output=True, text=True, check=True).stdout
-    if len(code) > TRACE_ROOM or "R_ARM" in relocations:
-        raise SystemExit("trace code does not fit or still needs relocation")
-    for site, old in ((TRACE_SITE, TRACE_SITE_OLD), (TRACE_LOOKUP, TRACE_LOOKUP_OLD)):
-        if data[site:site + 4] != bytes.fromhex(old):
-            raise SystemExit(f"trace site {site:#x} not found")
-    # The logger ends "push; <branch back>" just before its two strings.
-    back = code.index(bytes.fromhex(TRACE_LOOKUP_OLD), offset) + 4
-    struct.pack_into("<I", code, back, branch(TRACE_CAVE + back, TRACE_LOOKUP + 4))
-    out = bytearray(data)
-    struct.pack_into("<I", out, TRACE_SITE, branch(TRACE_SITE, TRACE_CAVE, link=True))
-    struct.pack_into("<I", out, TRACE_LOOKUP, branch(TRACE_LOOKUP, lookup_at))
-    out[TRACE_CAVE:TRACE_CAVE + len(code)] = code
-    return bytes(out)
-
-
-# sqlite3_key: EA encrypts the downloaded databases. We author them ourselves, so
-# make the call succeed without installing a key and serve plain SQLite files.
-SQLITE_KEY_AT = 0xF2BBAC
-SQLITE_KEY_OLD = bytes.fromhex("70402de90040a0e1")  # push {r4-r6, lr}; mov r4, r0
-SQLITE_KEY_NEW = bytes.fromhex("0000a0e31eff2fe1")  # mov r0, #0; bx lr
-
-
-def patch_sqlite_key(data: bytes) -> bytes:
-    if data[SQLITE_KEY_AT:SQLITE_KEY_AT + 8] != SQLITE_KEY_OLD:
-        raise SystemExit("sqlite3_key not found at the expected offset")
-    return data[:SQLITE_KEY_AT] + SQLITE_KEY_NEW + data[SQLITE_KEY_AT + 8:]
-
-
-# --skip-engine-load (experiment): do not load the match engine's data at startup
-# (attribute databases, set plays, cameras, audio...). We have no usable files for
-# it, and the loader crashes or hangs on stand-ins.
-ENGINE_LOAD_AT = 0x77EC24
-ENGINE_LOAD_OLD = bytes.fromhex("f04f2de9")    # push {r4-r8, sb, sl, fp, lr}
-BX_LR = bytes.fromhex("1eff2fe1")
-# Root._checkBackendStartupAssetsDownloaded: the skipped loader never raises the
-# event it waits for, so report the assets as present.
-ASSETS_READY_AT = 0x2182944
-ASSETS_READY_OLD = bytes.fromhex("1101d0e51eff2fe1")    # ldrb r0, [r0, #0x111]; bx lr
-ASSETS_READY_NEW = bytes.fromhex("0100a0e31eff2fe1")    # mov r0, #1; bx lr
-
-
-def patch_skip_engine_load(data: bytes) -> bytes:
-    if data[ENGINE_LOAD_AT:ENGINE_LOAD_AT + 4] != ENGINE_LOAD_OLD:
-        raise SystemExit("engine data loader not found at the expected offset")
-    if data[ASSETS_READY_AT:ASSETS_READY_AT + 8] != ASSETS_READY_OLD:
-        raise SystemExit("startup asset check not found at the expected offset")
-    data = data[:ASSETS_READY_AT] + ASSETS_READY_NEW + data[ASSETS_READY_AT + 8:]
-    return data[:ENGINE_LOAD_AT] + BX_LR + data[ENGINE_LOAD_AT + 4:]
+def patch_crash_reporter(data: bytes) -> bytes:
+    if data[REPORTER_INIT:REPORTER_INIT + 8] != REPORTER_INIT_OLD:
+        raise SystemExit("crash reporter init not found at the expected offset")
+    return data[:REPORTER_INIT] + struct.pack("<2I", 0x52800000, 0xD65F03C0) + data[REPORTER_INIT + 8:]
 
 
 def dex_strings(data: bytes):
@@ -181,13 +305,15 @@ def patch_dex(data: bytes, server: str) -> bytes:
     buf[cdn_offset:cdn_offset + len(CDN)] = new
     for director in DIRECTORS:
         index = strings[director][0]
-        # const-string vAA, string@BBBB: opcode 0x1a, 16-bit aligned.
-        hits = [m.start() for m in re.finditer(rb"\x1a." + re.escape(struct.pack("<H", index)), data, re.S)
+        # const-string vAA, string@BBBB (0x1a) or the 32-bit "jumbo" form (0x1b);
+        # instructions are 16-bit aligned.
+        hits = [(m.start() + 2, width) for opcode, width in ((b"\x1a", "<H"), (b"\x1b", "<I")) if index >> 16 == 0 or width == "<I"
+                for m in re.finditer(opcode + b"." + re.escape(struct.pack(width, index)), data, re.S)
                 if m.start() % 2 == 0]
         if not hits:
             raise SystemExit(f"no code reference to {director!r}")
-        for h in hits:
-            struct.pack_into("<H", buf, h + 2, cdn_index)
+        for at, width in hits:
+            struct.pack_into(width, buf, at, cdn_index)
     buf[12:32] = hashlib.sha1(buf[32:]).digest()
     struct.pack_into("<I", buf, 8, zlib.adler32(buf[12:]))
     return bytes(buf)
@@ -200,6 +326,11 @@ def patch_nsc(data: bytes, server: str) -> bytes:
         raise SystemExit("cannot add the server host to the network security config")
     new = bytes([len(host)]) * 2 + host + b"\0"
     return data.replace(old, new.ljust(len(old), b"\0"))
+
+
+def look_of_19():
+    """{path in the APK: data} that puts 19's art on the bundled loading screen."""
+    return {BUNDLED + ident: data for ident, data in look19.images().values()}
 
 
 def find_build_tools():
@@ -226,46 +357,56 @@ def main():
                     help="server base URL (default: localhost, reached via adb reverse)")
     ap.add_argument("--build-tools", default=find_build_tools(),
                     help="Android SDK build-tools directory (zipalign, apksigner)")
-    ap.add_argument("--trace", action="store_true", help="log startup flow steps to logcat (needs clang)")
-    ap.add_argument("--hook", default="", help="comma-separated function addresses to log (needs clang)")
+    ap.add_argument("--trace", action="store_true", help="log resource lookups to logcat (needs clang)")
     ap.add_argument("--skip-engine-load", action="store_true",
                     help="experiment: start without loading the match engine's data")
+    ap.add_argument("--bare", action="store_true",
+                    help="control build: new id and server address only, no changes to engine behaviour")
+    ap.add_argument("--crash-log", action="store_true",
+                    help="log native crashes (address and call chain) to logcat (needs clang, lld)")
+    ap.add_argument("--debuggable", action="store_true",
+                    help="let adb attach to the app (for tools/crashtrace.sh)")
     args = ap.parse_args()
     if not args.build_tools:
         raise SystemExit("Android build-tools not found; pass --build-tools")
-    if not (ROOT / "apk" / "original.apk").is_file():
-        raise SystemExit("put your FIFA Mobile 12.4.02 APK at apk/original.apk")
+    if not APK.is_file():
+        raise SystemExit(f"put your FIFA Mobile 13.0.03 (arm64-v8a) APK at {APK.relative_to(ROOT)}")
     (ROOT / "work").mkdir(exist_ok=True)
 
-    new = padded_url(args.server)
-    out = ROOT / "work" / "fm19-private.apk"
+    out = ROOT / "work" / "fm19-private-64.apk"
     unsigned = ROOT / "work" / "unsigned.apk"
     aligned = ROOT / "work" / "aligned.apk"
     keystore = ROOT / "tools" / "debug.keystore"
 
-    with zipfile.ZipFile(ROOT / "apk" / "original.apk") as src, zipfile.ZipFile(unsigned, "w") as dst:
+    with zipfile.ZipFile(APK) as src, zipfile.ZipFile(unsigned, "w") as dst:
+        classes = java_classes(src)
+        replaced = look_of_19()
         for info in src.infolist():
             if info.filename.startswith("META-INF/") and info.filename.endswith((".SF", ".DSA", ".RSA", ".MF")):
                 continue
-            data = src.read(info)
+            data = replaced.pop(info.filename, None) or src.read(info)
             if info.filename == LIB:
-                if data.count(OLD) != 1:
-                    raise SystemExit(f"expected one backend URL, found {data.count(OLD)}")
-                data = patch_sqlite_key(patch_obfuscation(patch_verify(data.replace(OLD, new))))
-                if args.skip_engine_load:
-                    data = patch_skip_engine_load(data)
-                if args.trace:
-                    data = patch_trace(data)
-                if args.hook:
-                    data = patch_hooks(data, [int(a, 0) for a in args.hook.split(",")], ROOT / "work")
+                data = patch_engine(data, args.server, args.trace, args.skip_engine_load, args.bare,
+                                    args.crash_log)
+            elif info.filename == REPORTER:
+                data = patch_crash_reporter(data)
             elif info.filename == "classes.dex":
                 data = patch_dex(data, args.server)
             elif info.filename == NSC:
                 data = patch_nsc(data, args.server)
+            elif info.filename == "AndroidManifest.xml":
+                data = rename_manifest(data, OLD_ID, NEW_ID, classes)
+                if args.debuggable:
+                    data = set_debuggable(data)
+            elif info.filename == "resources.arsc":
+                data = rename_resources(data, OLD_ID, NEW_ID)
             dst.writestr(info, data)
+        for name, data in replaced.items():             # files this APK did not have
+            dst.writestr(name, data, zipfile.ZIP_DEFLATED)
         # Local fonts that our interface files name by file name. Not distributed.
         for font in sorted((ROOT / "fonts").glob("*.ttf")):
-            dst.writestr(f"assets/{font.name}", font.read_bytes(), zipfile.ZIP_DEFLATED)
+            for folder in ("assets", "assets/project/published/fonts"):   # 12.4, 13.0
+                dst.writestr(f"{folder}/{font.name}", font.read_bytes(), zipfile.ZIP_DEFLATED)
 
     bt = Path(args.build_tools)
     if not keystore.exists():
@@ -277,7 +418,7 @@ def main():
                     "--out", out, aligned], check=True)
     unsigned.unlink()
     aligned.unlink()
-    print(f"{out}\nbackend -> {new.decode()}")
+    print(f"{out}\nid {NEW_ID}, backend -> {padded_url(args.server).decode()}")
 
 
 if __name__ == "__main__":

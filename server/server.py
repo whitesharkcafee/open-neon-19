@@ -21,6 +21,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import rpc
 
@@ -48,7 +49,13 @@ def launch_settings() -> bytes:
         return settings()
 
 
-HANDLERS = {"system/settings": launch_settings, "system/settings/authenticated": settings}
+def create_session() -> bytes:
+    return rpc.session("fm19-session")
+
+
+HANDLERS = {"system/settings": launch_settings, "system/settings/authenticated": settings,
+            "system/session/create": create_session,
+            "telemetry/logNonSessionEvent": bytes}                  # nothing to answer
 
 
 def route_of(path: str) -> str:
@@ -100,6 +107,10 @@ class Handler(BaseHTTPRequestHandler):
             known, content_type = True, "application/x.binary"
         else:
             data = canned(route, ".json")
+            # The director names the app it is answering; echo the one that asked.
+            asked = parse_qs(urlsplit(self.path).query).get("packageId")
+            if data is not None and asked and re.fullmatch(r"[\w.]+", asked[0]):
+                data = re.sub(rb'("packageId":\s*")[\w.]+"', rb'\g<1>' + asked[0].encode() + b'"', data)
             known, reply = data is not None, data if data is not None else b"{}"
 
         entry = {"time": time.time(), "method": self.command, "path": self.path, "route": route,

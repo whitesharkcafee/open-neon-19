@@ -29,6 +29,50 @@ animation packs have not been seen being parsed.
 Nimble replies were tested on an install that still held an anonymous token; a
 fresh install may call further identity routes.
 
+## This branch: 64bit-mimic
+
+Ports the project to the arm64 FIFA Mobile 13.0.03 (FIFA 20 season, version code
+30157), installed as `com.openneon.fifamobile`, with the aim of making it look
+and behave like 19. Everything below the next section still describes 12.4.02
+unless noted here.
+
+* Put the APK at `apk/13/original.apk`. With `apk/original.apk` (12.4.02) also
+  present, the loading and login screens keep 20's layout with 19's art, both
+  bundled in the built APK and served as content (`tools/look19.py`). Other textures are still mostly blank;
+  12.4.02 bundles about 600 images under random names, to be matched to the
+  names the game asks for (contact sheets make that practical).
+* Extract the engine for the analysis tool:
+  `unzip apk/13/original.apk lib/arm64-v8a/libFIFAMobileNeon.so` and move it to
+  `work/v13/lib/`. `tools/elf64.py` reads it; the other decompiler and startup
+  trace tools are still 32-bit only.
+* Build: `python3 tools/build_apk.py --skip-engine-load`, then install
+  `work/fm19-private-64.apk`. `tools/run.sh 75 --install` does it for Waydroid.
+  `--trace` logs resource lookups.
+* State (2026-11-26), on an arm64 phone (Android 16): 19's art on the loading
+  screen, the tap-to-play button, the age gate, and our `system/session/create`
+  reply is requested and sent. After that the client sits on a loading spinner:
+  **next**. Many textures are blank. The empty player databases
+  (`db_PLAYER_*`, with the `players` and `playerCards` tables that 13.0 queries
+  but no longer declares) are what let loading finish.
+* Waydroid runs the same build but shows a black screen, and some launches there
+  still abort, so use hardware for anything visual.
+
+### Native crashes (13.0.03)
+
+Two faults made most launches die on an arm64 phone; both are patched, after
+which 20 of 20 launches stayed up (before: about a third crashed or worse).
+
+* The engine's `ExceptionHandlerUnix` calls `sigaltstack` with its own buffer.
+  The Android runtime's routine SIGSEGV on the main game thread then could not be
+  delivered (`si_code` 128) and the kernel killed the process, with no report.
+* Nimble purchase notifications can arrive before the store object exists.
+
+To find the next one: build with `--debuggable`, install, then
+`tools/crashtrace.sh 10` (attaches `tools/crashtrace.c` through `run-as` and
+saves registers and call chains to `work/crash/`). Reports with fault address 0
+in `jit-cache` or `libart.so` are the runtime's own and harmless; read the last
+one before the death. Rebuild without `--debuggable` afterwards.
+
 ## Setup
 
 * Put the 12.4.02 APK at `apk/original.apk`.
@@ -97,6 +141,9 @@ Manifest (`server/content/manifest-<crc>.db`, plain SQLite):
 | `libFIFAMobileNeon.so` | only with `--skip-engine-load`: the engine data loader returns at once |
 | `libFIFAMobileNeon.so` | only with `--skip-engine-load`: startup is told the engine's startup assets are ready |
 | `classes.dex` | Nimble director URLs point to the server |
+| `libcrashlytics.so` (13.0.03 branch) | the native crash reporter does not start |
+| engine (13.0.03 branch) | EA's crash handler no longer replaces a thread's signal stack |
+| engine (13.0.03 branch) | three in-app-purchase notification handlers return at once |
 | `network_security_config.xml` | cleartext HTTP allowed to the server host |
 
 ## Interface files and text

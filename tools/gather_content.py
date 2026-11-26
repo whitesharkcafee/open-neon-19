@@ -5,7 +5,7 @@ Reads resource names from a --trace log, adds them to work/content/names.txt, an
 resolves each one, first match wins:
     1. work/content/custom/<name>      files written by hand (recreated content)
        (content/ holds additions merged into donor files)
-    2. the 2019 APK                    bootstrap text, splash config and images
+    2. the APK                         bootstrap text, splash config and images
     3. ref27/                          a newer game's downloaded cache, by name
     4. a generated placeholder         blank image / empty character map
 Unresolved names are listed and left out of the manifest. Everything stays under
@@ -23,10 +23,14 @@ import zipfile
 import zlib
 from pathlib import Path
 
+import look19
+
 ROOT = Path(__file__).resolve().parent.parent
 WORK = ROOT / "work" / "content"
 SUFFIX = re.compile(r"_(S3TC|ETC1|ETC2|ATC|PVRTC)$")
 BUNDLED = "assets/Data/DynamicAssets/android/"
+APK = ROOT / "apk" / "13" / "original.apk"
+LIB = "lib/arm64-v8a/libFIFAMobileNeon.so"
 
 
 def png(width, height, rgba, border=None):
@@ -45,21 +49,23 @@ def png(width, height, rgba, border=None):
 def apk_sources():
     """{resource name: bytes} for what the APK itself can name."""
     out = {}
-    with zipfile.ZipFile(ROOT / "apk" / "original.apk") as z:
+    with zipfile.ZipFile(APK) as z:
         files = {n[len(BUNDLED):]: n for n in z.namelist() if n.startswith(BUNDLED)}
         for short, full in files.items():
             if short.startswith("lang_BOOTSTRAP_"):
                 out[short.removesuffix(".properties")] = z.read(full)
-        splash = z.read(files["splash19_v2.xml"])
-        out["xml_SPLASH_SCREEN_CONFIG_V2"] = splash
+        splash = z.read(files["splash20.xml"])
+        out["xml_SPLASH_SCREEN_CONFIG"] = out["xml_SPLASH_SCREEN_CONFIG_V2"] = splash
         out["db_EN_US"] = language_database(out["lang_BOOTSTRAP_EN_US"])
-        for name, ident in re.findall(r'resource name="([^"]+)" value="([^"]+)"', splash.decode()):
-            if ident in files:
-                out[name] = z.read(files[ident])
-    # Only the smaller of each backdrop pair ships; use it for the larger too.
+        for tag in re.findall(r"<resource [^>]*/>", splash.decode()):
+            attributes = dict(re.findall(r'(\w+)="([^"]*)"', tag))
+            if attributes.get("value") in files:
+                out[attributes["name"]] = z.read(files[attributes["value"]])
+    out.update({name: data for name, (_, data) in look19.images().items()})  # 19's art
     for name in [n for n in out if n.endswith("_1024")]:
         out.setdefault(name.removesuffix("1024") + "2048", out[name])
-    out.setdefault("bgloginflow_BACKGROUND_V2_2048", out["bgloginflow_BACKGROUND_1024"])
+    if "bgloginflow_BACKGROUND_2048" in out:
+        out.setdefault("bgloginflow_BACKGROUND_V2_2048", out["bgloginflow_BACKGROUND_2048"])
     return out
 
 
@@ -145,16 +151,20 @@ def xml_skeleton(name: str) -> bytes:
 
 def game_database() -> bytes:
     """proto_*: an empty database with every table the client's SQL declares."""
-    with zipfile.ZipFile(ROOT / "apk" / "original.apk") as z:
-        lib = z.read("lib/armeabi-v7a/libFIFAMobileNeon.so")
+    with zipfile.ZipFile(APK) as z:
+        lib = z.read(LIB)
     path = WORK / "game.db"
     path.unlink(missing_ok=True)
     db = sqlite3.connect(path)
     for m in re.finditer(rb"CREATE TABLE IF NOT EXISTS (\w+) \([^\0;]+\);", lib):
         if m[1] not in (b"session", b"context", b"event"):      # telemetry tables
             db.execute(m[0].decode())
+    # Queried by the client; 13.0 no longer declares them (12.4 did).
+    db.execute("CREATE TABLE IF NOT EXISTS players (id INT PRIMARY KEY NOT NULL, data BLOB NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS playerCards "
+               "(id INT PRIMARY KEY NOT NULL, data BLOB NOT NULL, year INT, ovr INT)")
     # The client queries this table by "position", unlike the declaration above.
-    db.execute("DROP TABLE playersRatingFormula")
+    db.execute("DROP TABLE IF EXISTS playersRatingFormula")
     db.execute("CREATE TABLE playersRatingFormula (position INT PRIMARY KEY NOT NULL, data BLOB NOT NULL)")
     # One blank com.ea.fifa PlayerRatingFormula per position id: 1 position,
     # 2 ratingLow, 3 ratingHigh, no ability weights.
@@ -171,7 +181,11 @@ def donor_sources(wanted):
     for package, (folder, mapping) in DONOR_BUNDLED.items():
         if (ROOT / "ref27" / package).is_file():
             with zipfile.ZipFile(ROOT / "ref27" / package) as z:
-                out.update({n: z.read(folder + i) for n, i in mapping.items() if n in wanted})
+                # The engine prefixes its data version (v6_ in 12.4, v1_ in 13.0).
+                for name in wanted:
+                    ident = mapping.get(re.sub(r"^v\d+_", "v6_", name))
+                    if ident:
+                        out[name] = z.read(folder + ident)
     archive = ROOT / "ref27" / "cache_fcm.tar"
     if not archive.is_file():
         return out
@@ -201,7 +215,8 @@ def add_config_sections(data: bytes) -> bytes:
 def placeholder(name):
     if name.startswith("xml_") and name != "xml_MISSINGCHARMAP":
         return xml_skeleton(name)
-    if name.startswith("proto_"):
+    # The player databases too (13.0 added db_PLAYER_*): right tables, no players.
+    if name.startswith(("proto_", "players_", "db_PLAYER")):
         return game_database()
     if name == "xml_MISSINGCHARMAP":
         return b'<?xml version="1.0" encoding="UTF-8"?>\n<data>\n  <missingchar/>\n</data>\n'
@@ -226,12 +241,14 @@ def main():
     for log in sys.argv[1:]:
         for m in re.finditer(r"FM19\s*: res (\S+)", Path(log).read_text(errors="replace")):
             names.add(SUFFIX.sub("", m[1]))
-    listing.write_text("\n".join(sorted(names)) + "\n")
-
     apk = apk_sources()
+    names |= apk.keys()                         # the splash screen needs these first
+    listing.write_text("\n".join(sorted(names)) + "\n")
     # Files written for this project (content/, in git) and local ones (work/).
     custom = {p.name: p.read_bytes() for folder in (WORK / "custom", ROOT / "content")
               for p in folder.iterdir() if not p.name.endswith(("_additions.xml", ".properties"))}
+    for key, data in list(custom.items()):      # same files under 13.0's version tag
+        custom.setdefault(re.sub(r"_V6$", "_V1", re.sub(r"^v6_", "v1_", key)), data)
     donor = donor_sources(names - apk.keys() - custom.keys())
     wanted, origin, missing, sources = [], {}, [], {}
     for name in sorted(names):
