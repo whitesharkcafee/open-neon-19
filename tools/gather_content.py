@@ -262,6 +262,12 @@ def originals(names, apk):
     for name in names - listed.keys():
         if (older := original.older_name(name)) in listed:
             listed[name] = listed[older]
+    for name in names - listed.keys():
+        # 12.4 names the engine's databases as paths; the 2018 list as resources.
+        if path := re.fullmatch(r"gameplay/v\d+/(attribdb|attribdbgameplay|setplaydata)/(\w+)\.\w+", name):
+            older = f"v1_{path[1]}_{path[2].upper()}"
+            if older in listed:
+                listed[name] = listed[older]
     for name, stand_in in STAND_INS.items():
         if name not in listed and stand_in in listed:
             listed[name] = listed[stand_in]
@@ -277,9 +283,13 @@ def originals(names, apk):
     for name, change in (("mainmenu_MAINMENU", retail_menu), ("proto_HUB_CONFIG", hub_config)):
         if name in names & listed.keys():
             replaced[name] = change((original.FILES / listed[name][0]).read_bytes())
-    if "proto_PLAYERS" in names & listed.keys():
-        replaced["proto_PLAYERS"] = player_cards(original.FILES / listed["proto_PLAYERS"][0],
-                                                 original.FILES / listed["proto_CHEMISTRY_CONFIG"][0])
+    # 13.0 reads players from db_PLAYER_BASE (program cards from db_PLAYER_PROGRAM,
+    # which stays empty); the tables are the same.
+    players = {"proto_PLAYERS", "db_PLAYER_BASE"} & names
+    if players and "proto_PLAYERS" in listed:
+        cards = player_cards(original.FILES / listed["proto_PLAYERS"][0],
+                             original.FILES / listed["proto_CHEMISTRY_CONFIG"][0])
+        replaced.update(dict.fromkeys(players, cards))
     lines = [f"{name}\tcdn:{src}\t{length}\t{crc}" for name, (src, length, crc) in listed.items()
              if name not in locked and name not in replaced]
     return lines, replaced, set(listed)
@@ -402,7 +412,10 @@ def portraits():
     """Card pictures kept locally (work/portraits/<resource name>, PNG): the
     original content list has none."""
     folder = ROOT / "work" / "portraits"
-    return {p.name: p.read_bytes() for p in folder.glob("*") if PORTRAIT.match(p.name)}
+    found = {p.name: p.read_bytes() for p in folder.glob("*") if PORTRAIT.match(p.name)}
+    if GAME == 13:          # the FIFA 20 engine asks for the same cards as players_20_...
+        found.update({name.replace("players_19_", "players_20_"): data for name, data in found.items()})
+    return found
 
 
 def text_database(table: str) -> bytes:

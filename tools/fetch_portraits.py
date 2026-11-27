@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fetch player card pictures, which the original content list does not have.
+"""Fetch player card pictures, which the content list we have does not include.
 
     tools/fetch_portraits.py [card id ...]
                 (without ids: the starting squad's and the campaign map's cards)
@@ -7,8 +7,9 @@
 A card that uses the dynamic face (elite and better, and event cards: see
 gather_content.player_cards) asks for players_19_p<id>_AS; it gets p<id>_AS.png,
 or the plain picture where the player has none. Other cards ask for
-players_19_p<id> and get p<id>.png. The pictures come from a fan site, are saved
-to work/portraits/ for gather_content.py to publish, and must never be committed.
+players_19_p<id> and get p<id>.png. The pictures are the released game's own,
+still on EA's content server (prod/s/static); they are saved to work/portraits/
+for gather_content.py to publish, and must never be committed.
 """
 import io
 import sqlite3
@@ -21,7 +22,7 @@ from pathlib import Path
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent
-BASE = "https://cdn-p2.frzdb.net/fifamobile/images/players_19"
+BASE = "http://eaassets-a.akamaihd.net/fifa/u/f/fm19/prod/s/static/players/players_19"
 sys.path.insert(0, str(ROOT / "server"))
 sys.path.insert(0, str(ROOT / "tools"))
 import gather_content  # noqa: E402
@@ -32,12 +33,12 @@ def fetch(player: int, dynamic: bool):
     for variant in (("p{}_AS.png", "p{}.png") if dynamic else ("p{}.png",)):
         name = variant.format(player)
         request = urllib.request.Request(f"{BASE}/{name}", headers={"User-Agent": "Mozilla/5.0"})
-        time.sleep(1)                       # one request a second: it is someone's site
+        time.sleep(1)                       # one request a second
         try:
             with urllib.request.urlopen(request, timeout=30) as reply:
                 data = reply.read()
         except urllib.error.HTTPError as error:
-            if error.code != 404:
+            if error.code not in (403, 404):
                 raise
             continue
         if data.startswith(b"\x89PNG"):

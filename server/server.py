@@ -110,8 +110,7 @@ def unlock_keys(game: int) -> bytes:
 
 
 def campaign_list(game: int) -> bytes:
-    # 12.4 only until it has been seen to work.
-    return campaigns.listing() if game == 12 and original_content() else b""
+    return campaigns.listing() if original_content() else b""
 
 
 def server_time(game: int) -> bytes:
@@ -151,10 +150,10 @@ def batch_reply(body: bytes, status: int, game: int):
             if original_content():
                 payload = squad.swap(int(swapped[1]), int(swapped[2]))
         if chapter := re.fullmatch(r"campaign/(\w+)/chapter/get", route):
-            if game == 12 and original_content():
+            if original_content():
                 payload = campaigns.chapters(chapter[1])
         if mega := re.fullmatch(r"campaign/(\d+)/chapter/(\d+)/getMega", route):
-            if game == 12 and original_content():
+            if original_content():
                 payload = campaigns.stanzas(int(mega[1]), int(mega[2]))
         if payload is None and route in HANDLERS:
             # Batch 0 opens a launch: publish then, and answer any later request

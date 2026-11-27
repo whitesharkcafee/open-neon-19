@@ -131,30 +131,20 @@ MENU_RETURNS = {
 }
 
 
-# Top bar widgets that need balances the server cannot describe yet: their set-up
-# (_afterLoad) goes to the plain widget's: {address: (original instruction, target, name)}.
-PLAIN_WIDGET = 0x2A1811C        # IconButtonInfoWidget
-PLAIN_PROFILE = 0x2A4CD54       # UserProfileWidgetBase
-MENU_REDIRECTS = {
-    0x29F9888: (0xD10443FF, PLAIN_WIDGET, "CoinsWidget"),
-    0x2A48044: (0xD10483FF, PLAIN_WIDGET, "TencentPremiumCurrencyWidget"),
-    0x2A3DC90: (0xD10643FF, PLAIN_WIDGET, "StaminaWidget"),
-    0x29F6680: (0xD10483FF, PLAIN_WIDGET, "BucksWidget"),
-    0x29FD014: (0xD101C3FF, PLAIN_WIDGET, "CurrencyWidget"),
-    0x2A01C54: (0xD102C3FF, PLAIN_WIDGET, "GenericCurrencyWidget"),
-    0x29FB92C: (0xD10343FF, PLAIN_WIDGET, "CupsWidget"),
-    0x2A0057C: (0xD10343FF, PLAIN_WIDGET, "FansWidget"),
-    0x2A31A74: (0xD10483FF, PLAIN_WIDGET, "MarketPointWidget"),
-    0x2A4FE58: (0xD102C3FF, PLAIN_PROFILE, "UserProfileWidgetMedium"),
-}
+# The calls (blr x9) which look up the shop pack to offer, in the top bar's widgets
+# among others; they crash while the shop is empty. Each stores "none" where the
+# call would have put its result (x8) instead.
+PACK_LOOKUPS = (0x29F6100, 0x29F7234, 0x29F9330, 0x29FA438, 0x2A032E4, 0x2A3D51C, 0x2A3E9A0,
+                0x2A47A34, 0x2A48CB8, 0x2E0DB90)
+STORE_NONE = 0xF900011F                                 # str xzr, [x8]
 
 
 def patch_menu(data: bytearray):
+    for at in PACK_LOOKUPS:
+        instruction(data, at, 0xD63F0120, STORE_NONE, "shop pack lookup")
     for at, (old, name) in MENU_RETURNS.items():
         instruction(data, at, old, RETURN_0[0], name)
         struct.pack_into("<I", data, at + 4, RETURN_0[1])
-    for at, (old, to, name) in MENU_REDIRECTS.items():
-        instruction(data, at, old, branch(at, to), name)
 
 
 # --trace: log every resource name looked up in the manifest (tag FM19).
