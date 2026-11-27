@@ -122,6 +122,41 @@ def patch_skip_engine_load(data: bytearray):
     instruction(data, ASSETS_READY, ASSETS_READY_OLD, MOV_W1_1, "startup asset check")
 
 
+# Functions the menus call which cannot work yet (the match engine without its data,
+# or a missing server reply): {address: (original instruction, name)}. Each returns 0
+# at once.
+MENU_RETURNS = {
+    0x934D30: (0xD101C3FF, "SetAllowedNISPlayback"),
+    0x25138A4: (0xD10243FF, "store data reply"),             # crashes on an empty one
+}
+
+
+# Top bar widgets that need balances the server cannot describe yet: their set-up
+# (_afterLoad) goes to the plain widget's: {address: (original instruction, target, name)}.
+PLAIN_WIDGET = 0x2A1811C        # IconButtonInfoWidget
+PLAIN_PROFILE = 0x2A4CD54       # UserProfileWidgetBase
+MENU_REDIRECTS = {
+    0x29F9888: (0xD10443FF, PLAIN_WIDGET, "CoinsWidget"),
+    0x2A48044: (0xD10483FF, PLAIN_WIDGET, "TencentPremiumCurrencyWidget"),
+    0x2A3DC90: (0xD10643FF, PLAIN_WIDGET, "StaminaWidget"),
+    0x29F6680: (0xD10483FF, PLAIN_WIDGET, "BucksWidget"),
+    0x29FD014: (0xD101C3FF, PLAIN_WIDGET, "CurrencyWidget"),
+    0x2A01C54: (0xD102C3FF, PLAIN_WIDGET, "GenericCurrencyWidget"),
+    0x29FB92C: (0xD10343FF, PLAIN_WIDGET, "CupsWidget"),
+    0x2A0057C: (0xD10343FF, PLAIN_WIDGET, "FansWidget"),
+    0x2A31A74: (0xD10483FF, PLAIN_WIDGET, "MarketPointWidget"),
+    0x2A4FE58: (0xD102C3FF, PLAIN_PROFILE, "UserProfileWidgetMedium"),
+}
+
+
+def patch_menu(data: bytearray):
+    for at, (old, name) in MENU_RETURNS.items():
+        instruction(data, at, old, RETURN_0[0], name)
+        struct.pack_into("<I", data, at + 4, RETURN_0[1])
+    for at, (old, to, name) in MENU_REDIRECTS.items():
+        instruction(data, at, old, branch(at, to), name)
+
+
 # --trace: log every resource name looked up in the manifest (tag FM19).
 LOOKUP = 0x970F44               # ManifestManager lookup(this, name)
 LOOKUP_OLD = 0xA9BA6FFC         # stp x28, x27, [sp, #-0x60]!
@@ -237,6 +272,7 @@ def patch_engine(data: bytes, server: str, trace: bool, skip_engine: bool, bare:
     relocate_storage_path(out)
     if skip_engine:
         patch_skip_engine_load(out)
+        patch_menu(out)
     if trace:
         patch_trace(out)
     return bytes(out)

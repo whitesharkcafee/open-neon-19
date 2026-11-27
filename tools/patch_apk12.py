@@ -35,30 +35,19 @@ RETURN = {
     # crashes on an empty store reply
     "CatalogServiceG._onGetStoreDataComplete": (0x2251608, "f04f2de9"),
 }
-# Top bar widgets that crash without currency definitions load as the plain
-# widget they extend: name -> (address, bytes there, where to go instead).
-PLAIN_WIDGET, PLAIN_PROFILE = 0x2796C08, 0x27E55D8      # their parents' _afterLoad
-REDIRECT = {
-    "CoinsWidget": (0x278C808, "f04b2de9", PLAIN_WIDGET),
-    "TencentPremiumCurrencyWidget": (0x27E0184, "f04b2de9", PLAIN_WIDGET),
-    "StaminaWidget": (0x27D49D8, "f04b2de9", PLAIN_WIDGET),
-    "BucksWidget": (0x27890B0, "f0472de9", PLAIN_WIDGET),
-    "CurrencyWidget": (0x2790644, "f0412de9", PLAIN_WIDGET),
-    "GenericCurrencyWidget": (0x279DE10, "f0482de9", PLAIN_WIDGET),
-    "CupsWidget": (0x278F058, "f0472de9", PLAIN_WIDGET),
-    "FansWidget": (0x27968A4, "f0472de9", PLAIN_WIDGET),
-    "MarketPointWidget": (0x27C3388, "f0412de9", PLAIN_WIDGET),
-    "UserProfileWidgetMedium": (0x27E8748, "f0412de9", PLAIN_PROFILE),
-}
 RETURN_CODE = bytes.fromhex("0000a0e31eff2fe1")      # mov r0, #0; bx lr
+# Functions handing their result back through r0: answer "none".
+NONE = {
+    # which pack a top bar "+" offers; crashes while the catalog is empty
+    "CatalogServiceG.getRecommendedOutOfCurrencyPackById": (0x224D264, "f04f2de9"),
+}
+NONE_CODE = bytes.fromhex("0010a0e3001080e51eff2fe1")  # mov r1, #0; str r1, [r0]; bx lr
 
 
 def patch_menu(data: bytes) -> bytes:
     out = bytearray(data)
     patches = [(name, at, old, RETURN_CODE) for name, (at, old) in RETURN.items()]
-    for name, (at, old, to) in REDIRECT.items():
-        branch = 0xEA000000 | ((to - at - 8) >> 2 & 0xFFFFFF)
-        patches.append((name, at, old, branch.to_bytes(4, "little")))
+    patches += [(name, at, old, NONE_CODE) for name, (at, old) in NONE.items()]
     for name, at, old, new in patches:
         if out[at:at + len(new)] == new:
             continue                            # done on an earlier run

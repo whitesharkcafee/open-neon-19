@@ -24,6 +24,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import rpc
+import campaigns
 import squad
 import users
 
@@ -65,9 +66,13 @@ in_menu = set()
 MUSIC = HERE.parent / "music" / "menu.mp3"      # your own copy; not distributed
 
 
+def original_content() -> bool:
+    return (squad.MIRROR / "fm19.sqlite").is_file()
+
+
 def create_session(game: int) -> bytes:
-    # With the original content a 12.4 client plays its own music.
-    if not (game == 12 and (squad.MIRROR / "fm19.sqlite").is_file()):
+    # With the original content a client plays its own music.
+    if not original_content():
         in_menu.add(game)
     return rpc.session("fm19-session")
 
@@ -86,25 +91,37 @@ def music(route: str, query: dict):
 
 
 def user_roster(game: int) -> bytes:
-    # Version 12 only so far, and only with the original data mirrored.
-    if game == 12 and (squad.MIRROR / "fm19.sqlite").is_file():
+    # Only with the original data mirrored: the squad comes from its players.
+    if original_content():
         return squad.roster_lineup()
     return b""
 
 
 def user_load(game: int) -> bytes:
-    return users.load() if game == 12 else b""
+    return users.load()
 
 
 def user_tutorial(game: int) -> bytes:
-    return users.tutorial() if game == 12 else b""
+    return users.tutorial()
 
 
 def unlock_keys(game: int) -> bytes:
-    return users.unlock_keys() if game == 12 else b""
+    return users.unlock_keys()
 
 
-HANDLERS = {"unlockkey/getallkeys": unlock_keys, "user/load": user_load, "tutorial/get": user_tutorial, "user/roster": user_roster, "system/settings": settings, "system/settings/authenticated": settings,
+def campaign_list(game: int) -> bytes:
+    # 12.4 only until it has been seen to work.
+    return campaigns.listing() if game == 12 and original_content() else b""
+
+
+def server_time(game: int) -> bytes:
+    """com.playfish.kiwi.model.data.Variant: the time in milliseconds, as longValue
+    (7, zigzag) and ulongValue (8)."""
+    now = int(time.time() * 1000)
+    return rpc.integer(7, now << 1) + rpc.integer(8, now)
+
+
+HANDLERS = {"system/getServerTime": server_time, "campaign/get": campaign_list, "unlockkey/getallkeys": unlock_keys, "user/load": user_load, "tutorial/get": user_tutorial, "user/roster": user_roster, "system/settings": settings, "system/settings/authenticated": settings,
             "system/session/create": create_session,
             "telemetry/logNonSessionEvent": lambda game: b""}      # nothing to answer
 
@@ -131,7 +148,7 @@ def batch_reply(body: bytes, status: int, game: int):
         if route == "user/name/set":
             payload = users.set_name(b["payload"])
         if swapped := re.fullmatch(r"team/swapLineupSlots/(\d+)/(\d+)/\d+", route):
-            if game == 12 and (squad.MIRROR / "fm19.sqlite").is_file():
+            if original_content():
                 payload = squad.swap(int(swapped[1]), int(swapped[2]))
         if payload is None and route in HANDLERS:
             # Batch 0 opens a launch: publish then, and answer any later request

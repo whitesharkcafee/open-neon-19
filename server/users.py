@@ -6,7 +6,9 @@ persona (see responses/), so there is one row.
 Reply to game/user/load: com.ea.fifa.generated.user.User
     2 createdTimeSeconds, 10 name, 16 userLogoId, 20 teamId,
     21-24 team ratings (overall, attack, midfield, defence), 50 coins, 51 cash,
-    53 staminaCap, 54 staminaStart, 57 xp, 60 level
+    52 energy now, 53 staminaCap, 54 staminaStart (when the running refill began),
+    55 staminaRefillTime (seconds), 56 staminaRefillAmount, 57 xp, 59 currenciesList (currencies.py), 60 level,
+    120 allowedInRTPVP
 Request of game/user/name/set: 1 userName
 Reply to game/tutorial/get: com.playfish.kiwi.model.tutorial.UserTutorial
     4 forcedFlowTutorialVersion, 5 completedForcedFlowTutorial
@@ -18,6 +20,7 @@ import sqlite3
 import time
 from pathlib import Path
 
+import currencies
 import rpc
 
 DATABASE = Path(__file__).resolve().parent / "users.db"
@@ -27,7 +30,7 @@ ACCOUNT = 1
 # (W_TUT_UNLOCK_STORE) crashes until the server can describe its offers.
 UNLOCKED = ("W_TUT_UNLOCK_MYTEAM",)
 # What a new account has, as screenshots of the original show it.
-NEW = {"name": "", "coins": 32000, "cash": 0, "stamina": 60, "xp": 12, "level": 1, "rating": 53}
+NEW = {"name": "", "coins": 32000, "cash": 154, "stamina": 60, "xp": 12, "level": 1, "rating": 53}
 
 
 @contextlib.contextmanager
@@ -79,10 +82,12 @@ def load() -> bytes:
     if user["name"]:                    # without one the client asks for it
         out += rpc.blob(10, user["name"])
     for number, value in ((16, 0), (20, 0), (21, user["rating"]), (22, user["rating"]), (23, user["rating"]),
-                          (24, user["rating"]), (50, user["coins"]), (51, user["cash"]), (53, 60),
-                          (54, user["stamina"]), (57, user["xp"]), (60, user["level"])):
+                          (24, user["rating"]), (50, user["coins"]), (51, user["cash"]),
+                          (52, user["stamina"]), (53, currencies.ENERGY_CAP), (54, int(time.time())),
+                          (55, currencies.REFILL_SECONDS), (56, currencies.REFILL_AMOUNT), (57, user["xp"]), (60, user["level"]),
+                          (120, 1)):          # every device may play Head to Head
         out += rpc.integer(number, value)
-    return out
+    return out + currencies.values(user)
 
 
 def tutorial() -> bytes:

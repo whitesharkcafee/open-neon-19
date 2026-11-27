@@ -52,6 +52,29 @@ static void describe(const char *what, uint64_t address) {
     }
 }
 
+static int in_engine(uint64_t address) {
+    struct lookup want = {address, 0, 0};
+    dl_iterate_phdr(find, &want);
+    if (!want.name) return 0;
+    for (const char *c = want.name; *c; c++)
+        if (c[0] == 'F' && c[1] == 'I' && c[2] == 'F' && c[3] == 'A' && c[4] == 'M') return 1;
+    return 0;
+}
+
+// The engine's frame chain often ends early, so also list every word on the stack
+// that points just past a call in the engine. Some may be left over from before.
+static void scan(uint64_t sp) {
+    const uint64_t *word = (const uint64_t *)sp;
+    for (int i = 0, found = 0; i < 2048 && found < 48; i++) {
+        uint64_t address = word[i];
+        if ((address & 3) || !in_engine(address - 4)) continue;
+        uint32_t before = *(const uint32_t *)(address - 4);
+        if ((before & 0xFC000000) != 0x94000000 && (before & 0xFFFFFC1F) != 0xD63F0000) continue;
+        describe("stack", address);
+        found++;
+    }
+}
+
 // arm64 bionic ucontext: uc_mcontext starts at byte 176 as
 // { fault_address, regs[31], sp, pc, pstate }.
 static void handler(int signal, void *info, void *context) {
@@ -67,6 +90,7 @@ static void handler(int signal, void *info, void *context) {
         if (frame[0] <= fp) break;
         fp = frame[0];
     }
+    scan(sp);
     struct sigaction_t fatal = {0, 0 /* SIG_DFL */, 0, 0};
     sigaction(signal, &fatal, 0);           // the faulting instruction runs again
 }

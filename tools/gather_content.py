@@ -39,9 +39,11 @@ GAMES = {  # major version: APK, engine inside it, the loading screen layout it 
     13: (ROOT / "apk" / "13" / "original.apk", "lib/arm64-v8a/libFIFAMobileNeon.so", "splash20.xml"),
 }
 GAME = 13                       # set by main()
+# The match engine's data must fit the engine, so 13.0 does not get the 2018 files.
+ENGINE_DATA = re.compile(r"(v\d+_)?fifagen3_|gameplay/")
 # Original files published under a second name: a manager without a club (team 0)
-# wears the game's own badge.
-STAND_INS = {"team_logos_256x256_L0": "logosmall_DEFAULT"}
+# wears the game's own badge, and 13.0 renamed the My Team tile's backdrop.
+STAND_INS = {"team_logos_256x256_L0": "team_logos_256x256_L130000", "mainmenu_MYTEAM_DEFAULT": "mainmenu_MYTEAM_BG"}
 
 
 def png(width, height, rgba, border=None):
@@ -156,11 +158,34 @@ def add_strings(database: Path, extra: bytes) -> bytes:
     return path.read_bytes()
 
 
+# The mirrored menu layout is the beta's, which hides VIP and locks most tiles "during
+# beta". Edits that give the released game's menu: (text in the file, replacement).
+RETAIL_MENU = [
+    (rb'<eval phase="after" expression="#sidebar\._vipButton\.visible = false"/>', rb""),
+    (rb'<eval phase="after" expression="#sidebar\._buttons\.remove\(#sidebar\._vipButton\)"/>', rb""),
+    *((rb"(#%s\.lockedReason = )'beta_\w+'" % tile.encode(), rb"\1'%s'" % reason.encode()) for tile, reason in (
+        ("sasTile", "openneon_lock_sas"), ("liveeventTile", "openneon_lock_liveevent"),
+        ("leagueTile", "openneon_lock_league"), ("rtSasTile", "openneon_lock_h2h"),
+        ("storeTile", "mainmenu_store_lockedreason"), ("myTeamTile", "mainmenu_myteam_lockedreason"),
+        ("objectivesButton", "mainmenu_objectives_lockedreason"))),
+]
+
+
+def retail_menu(data: bytes) -> bytes:
+    for pattern, replacement in RETAIL_MENU:
+        data, count = re.subn(pattern, replacement, data)
+        if not count:
+            raise SystemExit(f"mainmenu_MAINMENU: nothing matches {pattern.decode()}")
+    return data
+
+
 def originals(names, apk):
-    """What the mirrored 2019 content provides (version 12): manifest lines for
-    files served from the mirror, replacements for those the client cannot read
-    as they are, and the names covered. The APK's own files come first."""
-    listed = original.entries() if GAME == 12 else {}
+    """What the mirrored 2018 content provides: manifest lines for files served
+    from the mirror, replacements for those the client cannot read as they are,
+    and the names covered. The APK's own files come first."""
+    listed = original.entries()
+    if GAME == 13:
+        listed = {name: entry for name, entry in listed.items() if not ENGINE_DATA.match(name)}
     if not listed:
         return [], {}, set()
     for name in names - listed.keys():
@@ -178,8 +203,10 @@ def originals(names, apk):
     replaced = {name: plain[src].read_bytes() for name, src in locked.items() if name in names}
     if "db_EN_US" in replaced:
         replaced["db_EN_US"] = add_strings(plain[locked["db_EN_US"]], apk["db_EN_US"])
+    if "mainmenu_MAINMENU" in names & listed.keys():
+        replaced["mainmenu_MAINMENU"] = retail_menu((original.FILES / listed["mainmenu_MAINMENU"][0]).read_bytes())
     lines = [f"{name}\tcdn:{src}\t{length}\t{crc}" for name, (src, length, crc) in listed.items()
-             if name not in locked]
+             if name not in locked and name not in replaced]
     return lines, replaced, set(listed)
 
 
@@ -303,14 +330,27 @@ def portraits():
     return {p.name: p.read_bytes() for p in folder.glob("*") if PORTRAIT.match(p.name)}
 
 
+def text_database(table: str) -> bytes:
+    """An empty table of strings, shaped like the language database."""
+    path = WORK / "text.db"
+    path.unlink(missing_ok=True)
+    db = sqlite3.connect(path)
+    db.execute(f"CREATE TABLE {table} (id TEXT PRIMARY KEY, data TEXT NOT NULL)")
+    db.commit()
+    db.close()
+    return path.read_bytes()
+
+
 def placeholder(name):
     if PORTRAIT.match(name):
         return png(8, 8, (0, 0, 0, 0))
     if name.startswith("xml_") and name != "xml_MISSINGCHARMAP":
         return xml_skeleton(name)
     # The player databases too (13.0 added db_PLAYER_*): right tables, no players.
-    if name.startswith(("proto_", "players_", "db_PLAYER")):
+    if name.startswith(("proto_", "players_", "db_PLAYER", "db_REWARDS")):
         return game_database()
+    if re.match(r"db_\w+_TEXT_CONFIG$", name):         # texts 13.0 added: none
+        return text_database(name)
     if name == "xml_MISSINGCHARMAP":
         return b'<?xml version="1.0" encoding="UTF-8"?>\n<data>\n  <missingchar/>\n</data>\n'
     # Only interface textures can be faked; engine data and documents cannot.

@@ -1,6 +1,6 @@
 """FM19's original content, mirrored by tools/mirror_cdn.py into work/cdn2018/.
 
-For version 12 only. A file counts if it is in the mirror with the listed size.
+Made for 12.4 and also given to 13.0 (see gather_content.originals). A file counts if it is in the mirror with the listed size.
 """
 import re
 import sqlite3
