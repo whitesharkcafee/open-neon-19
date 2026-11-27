@@ -267,3 +267,97 @@ __attribute__((naked)) void open_hook(void) {
             "ldp x0, x30, [sp], #16\n"
             "b open_resume\n");
 }
+
+// What is drawn, and to where, and the picture brought to the screen: the 3D
+// scene stays in off-screen buffers (its copy to the screen is a screen effect the
+// engine cannot run), so after the screen is cleared the buffer that took the most
+// vertices in the last frame is copied onto it; the interface then draws on top.
+// State lives in zeroed space build_apk.py adds after the library's data.
+extern __attribute__((visibility("hidden"))) volatile unsigned gl_stats[];
+#define BUFFERS 128
+struct buffer { unsigned vertices, draws, width, height; };
+struct state {
+    unsigned frames, bound, scene, screen_width, screen_height, copied;
+    unsigned long blit;
+    struct buffer buffers[BUFFERS];
+};
+#define STATE ((volatile struct state *)gl_stats)
+void glBindFramebuffer(unsigned target, unsigned buffer);
+void glDrawElements(unsigned mode, int count, unsigned type, const void *indices);
+void glDrawArrays(unsigned mode, int first, int count);
+void glClear(unsigned mask);
+void glViewport(int x, int y, int width, int height);
+void *eglGetProcAddress(const char *name);
+unsigned eglSwapBuffers(void *display, void *surface);
+typedef void (*blit_function)(int, int, int, int, int, int, int, int, unsigned, unsigned);
+
+static void drawn(int count) {
+    unsigned buffer = STATE->bound;
+    if (buffer < BUFFERS) {
+        STATE->buffers[buffer].draws++;
+        STATE->buffers[buffer].vertices += count;
+    }
+}
+
+void watch_glBindFramebuffer(unsigned target, unsigned buffer) {
+    if (target != 0x8CA8) STATE->bound = buffer;            // not the read target
+    glBindFramebuffer(target, buffer);
+}
+
+void watch_glViewport(int x, int y, int width, int height) {
+    unsigned buffer = STATE->bound;
+    if (buffer == 0) {
+        STATE->screen_width = width;
+        STATE->screen_height = height;
+    } else if (buffer < BUFFERS) {
+        STATE->buffers[buffer].width = width;
+        STATE->buffers[buffer].height = height;
+    }
+    glViewport(x, y, width, height);
+}
+
+void watch_glDrawElements(unsigned mode, int count, unsigned type, const void *indices) {
+    drawn(count);
+    glDrawElements(mode, count, type, indices);
+}
+
+void watch_glDrawArrays(unsigned mode, int first, int count) {
+    drawn(count);
+    glDrawArrays(mode, first, count);
+}
+
+void watch_glClear(unsigned mask) {
+    glClear(mask);
+    unsigned scene = STATE->scene;
+    if (STATE->bound || !scene || !(mask & 0x4000)) return;
+    if (!STATE->blit) STATE->blit = (unsigned long)eglGetProcAddress("glBlitFramebuffer");
+    if (!STATE->blit) return;
+    glBindFramebuffer(0x8CA8, scene);                       // read from the scene
+    ((blit_function)STATE->blit)(0, 0, STATE->buffers[scene].width, STATE->buffers[scene].height,
+                                 0, 0, STATE->screen_width, STATE->screen_height, 0x4000, 0x2601);
+    glBindFramebuffer(0x8CA8, 0);
+    STATE->copied++;
+}
+
+unsigned watch_eglSwapBuffers(void *display, void *surface) {
+    // The scene: the most vertices among buffers at least half the screen wide.
+    unsigned best = 0, most = 20000;
+    for (unsigned i = 1; i < BUFFERS; i++)
+        if (STATE->buffers[i].vertices > most && STATE->buffers[i].width * 2 >= STATE->screen_width
+                && STATE->buffers[i].width > STATE->buffers[i].height) {
+            best = i;
+            most = STATE->buffers[i].vertices;
+        }
+    STATE->scene = best;
+    if (++STATE->frames % 120 == 0) {
+        LOG("gl frame %u: screen %ux%u %u draws, scene buffer %u, %u copies", STATE->frames,
+            STATE->screen_width, STATE->screen_height, STATE->buffers[0].draws, best, STATE->copied);
+        for (unsigned i = 1; i < BUFFERS; i++)
+            if (STATE->buffers[i].vertices > 3000)
+                LOG("gl buffer %u: %ux%u %u draws %u vertices", i, STATE->buffers[i].width,
+                    STATE->buffers[i].height, STATE->buffers[i].draws, STATE->buffers[i].vertices);
+        STATE->copied = 0;
+    }
+    for (unsigned i = 0; i < BUFFERS; i++) STATE->buffers[i].vertices = STATE->buffers[i].draws = 0;
+    return eglSwapBuffers(display, surface);
+}

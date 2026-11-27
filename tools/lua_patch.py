@@ -28,9 +28,15 @@ LEVEL = (b"BELevelVeryLow", b"BELevelLow")
 # the next table (sle number 156 landed on the first stadium).
 CAPACITY = {b"nsles": 150, b"nplayers": 33}     # 33 x 10 accessories end where the balls start
 SETTABLE = 10
+GETTABLE = 7
 # Globals this engine does not set, each only a loop's limit: make the loop empty.
 LIMITS = {b"MaxFlashAdboardAssetsNum", b"MaxFlashDecalAssetsNum"}
 FORPREP = 40
+# The scene is drawn into a scaled off-screen buffer (the "drr" object, around the
+# main pass) that only the final screen effect copies to the screen. The engine
+# cannot run that effect, so the buffer is not used: the scene is drawn straight
+# to the screen. {pass the call adds it to}
+OFFSCREEN_SCENE = (b"mainpassbegin", b"mainpassend")
 
 
 def instruction(op, a, b=0, c=0):
@@ -103,6 +109,15 @@ class Chunk:
     def rewrite(self, code, count, constants):
         words = list(struct.unpack_from(f"<{count}I", self.data, code))
         for i, word in enumerate(words):
+            if word & 63 == CALL:                   # ContextAddRenderable(pass, drr, ...)
+                loaded = [constants[w >> 14] for w in words[max(i - 8, 0):i] if w & 63 == LOADK
+                          and w >> 14 < len(constants)]
+                fields = [constants[w >> 14 & 255] for w in words[max(i - 8, 0):i] if w & 63 == GETTABLE
+                          and w >> 14 & 256]
+                if b"drr" in fields and any(name in loaded for name in OFFSCREEN_SCENE):
+                    words[i] = instruction(MOVE, word >> 6 & 255, word >> 6 & 255)
+                    self.done.append("scene to screen")
+                    continue
             if (word & 63 == GETTABUP and word >> 14 & 256 and constants[word >> 14 & 255] in LIMITS
                     and words[i + 2] & 63 == FORPREP and words[i + 2] >> 6 & 255 == (word >> 6 & 255) - 1):
                 before = words[i - 1]               # LOADK of the loop's start, 1

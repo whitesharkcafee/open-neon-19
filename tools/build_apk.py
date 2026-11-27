@@ -183,18 +183,87 @@ EFFECTS = {0xA277D4: (0xFC1C0FE8, "auto exposure"), 0xA28E00: (0xD101C3FF, "bloo
 BIND_NUMBERS = 0xA4F090
 
 
-# The stadium's draw: its list of object bounds is never filled from the 2018
-# stadium, and culling it reads uninitialised memory. The stadium is not drawn.
-STADIUM_DRAW = 0xA58384
+# The stadium's draw culls each pass's objects by their bounds, a list that is not
+# filled for every pass with the 2018 stadium (it holds the allocator's 0xcd
+# fill): such a pass is not drawn.
+STADIUM_CULL = 0xA58498         # bl <cull>, x1 the bounds
+STADIUM_CULL_END = 0xA5878C
+CULL = 0x168B6A0
 
 
 # The cutscenes' depth-of-field file, read after that file: skipped.
 NIS_DOF = 0x1934954
 
 
+# A cutscene waits in states 0-3 to be loaded, which never happens with this data,
+# and the match waits for it: every cutscene job starts as finished (state 6), so
+# the engine reports the sequence complete.
+NIS_STATE = 0x14F5B9C           # ldr w8, [x1, #0x490]
+NIS_STATE_OLD = 0xb9449028
+
+
+# BatchPlayer lists the meshes of a player's model and follows each, but some are
+# empty (the model is the 2018 one): skip those.
+PLAYER_MESH = 0xA3609C          # ldr x8, [x0]
+PLAYER_MESH_OLD = 0xF9400008
+PLAYER_MESH_NEXT = 0xA361D4     # the loop's next mesh
+
+
+# And its draw list takes each mesh's parts; one without a material crashes the
+# sorting: leave it out.
+PLAYER_PART = 0xA38480          # ldr x23, [x22] (x22 + 8: the material)
+PLAYER_PART_OLD = 0xf94002d7
+PLAYER_PART_NEXT = 0xA38310
+
+
+# The same list reaches its sort with entries that have nothing: skip them there
+# too (x20 the entry, x22 the walking pointer, x19 the entries left).
+SORT_ENTRY = 0xA3856C           # ldr x8, [x0]
+SORT_ENTRY_OLD = 0xF9400008
+SORT_LOOP, SORT_DONE = 0xA38568, 0xA385B8
+
+
 def patch_engine_data(data: bytearray):
+    def cull(at):
+        # lsr x9, x1, #32; mov w10, #0xcdcdcdcd (2); cmp w9, w10; b.eq skip;
+        # cbz x1, skip; bl cull; b back; skip: b end
+        return struct.pack("<9I", 0xD360FC29, 0x5299B9AA, 0x72B9B9AA, 0x6B0A013F, 0x54000080, 0xB4000061,
+                           branch(at + 24, CULL, link=True), branch(at + 28, STADIUM_CULL + 4),
+                           branch(at + 32, STADIUM_CULL_END))
+
+    at = append_code(data, cull)
+    instruction(data, STADIUM_CULL, branch(STADIUM_CULL, CULL, link=True), branch(STADIUM_CULL, at),
+                "stadium culling")
+    def entry(at):
+        # cbz x0, +12; ldr x8, [x0]; b back; add x22, x22, #64; mov x20, x22;
+        # subs x19, x19, #1; b.eq +8; b loop; b done
+        return struct.pack("<9I", 0xB4000060, SORT_ENTRY_OLD, branch(at + 8, SORT_ENTRY + 4), 0x910102D6,
+                           0xAA1603F4, 0xF1000673, 0x54000040, branch(at + 28, SORT_LOOP),
+                           branch(at + 32, SORT_DONE))
+
+    at = append_code(data, entry)
+    instruction(data, SORT_ENTRY, SORT_ENTRY_OLD, branch(SORT_ENTRY, at), "sorted entry")
+    def part(at):
+        # ldr x23, [x22]; ldr x10, [x22, #8]; cbz x23, +12; cbz x10, +8; b back; b next
+        return struct.pack("<6I", PLAYER_PART_OLD, 0xF94006CA, 0xB4000077, 0xB400004A,
+                           branch(at + 16, PLAYER_PART + 4), branch(at + 20, PLAYER_PART_NEXT))
+
+    at = append_code(data, part)
+    instruction(data, PLAYER_PART, PLAYER_PART_OLD, branch(PLAYER_PART, at), "player part")
+    def mesh(at):
+        # cbz x0, +12; ldr x8, [x0]; b back; b next
+        return struct.pack("<4I", 0xB4000060, PLAYER_MESH_OLD, branch(at + 8, PLAYER_MESH + 4),
+                           branch(at + 12, PLAYER_MESH_NEXT))
+
+    at = append_code(data, mesh)
+    instruction(data, PLAYER_MESH, PLAYER_MESH_OLD, branch(PLAYER_MESH, at), "player mesh")
+    def finished(at):
+        # mov w8, #6; str w8, [x1, #0x490]; b back
+        return struct.pack("<3I", 0x528000C8, 0xB9049028, branch(at + 8, NIS_STATE + 4))
+
+    at = append_code(data, finished)
+    instruction(data, NIS_STATE, NIS_STATE_OLD, branch(NIS_STATE, at), "cutscene state")
     instruction(data, NIS_DOF, 0xd10603ff, RET, "cutscene depth of field")
-    instruction(data, STADIUM_DRAW, 0xd10403ff, RET, "stadium draw")
     instruction(data, BIND_NUMBERS, 0xd10703ff, RET, "shirt numbers")
     for at, (old, name) in EFFECTS.items():
         instruction(data, at, old, RET, name)
@@ -269,6 +338,23 @@ BIG_FILE_PATH = 0x4AED3C0      # the file it opens
 TEXT = (0x7C2F70, 0x7C2F70 + 0x340B740)     # .text
 
 
+# The graphics calls tools/crashlog.c watches: name -> PLT entry.
+WATCHED = {"eglSwapBuffers": 0x7C1FA0, "glBindFramebuffer": 0x7C2070, "glClear": 0x7C20E0,
+           "glDrawArrays": 0x7C2220, "glDrawElements": 0x7C2230, "glViewport": 0x7C2570}
+GET_PROC = 0x7C1FC0            # eglGetProcAddress
+
+
+def append_zeroed(data: bytearray, size: int) -> int:
+    """Grow the data segment's memory by size zeroed bytes; return their address."""
+    table, = struct.unpack_from("<Q", data, 0x20)
+    entry, count = struct.unpack_from("<HH", data, 0x36)
+    loads = [table + entry * i for i in range(count) if struct.unpack_from("<I", data, table + entry * i)[0] == 1]
+    vaddr, memsz = (struct.unpack_from("<Q", data, loads[-1] + n)[0] for n in (16, 40))
+    at = (vaddr + memsz + 0xFFF) & ~0xFFF
+    struct.pack_into("<Q", data, loads[-1] + 40, at + size - vaddr)
+    return at
+
+
 def redirect_calls(data: bytearray, targets: dict):
     """Re-point every B/BL in .text from one address to another."""
     start, end = TEXT
@@ -291,6 +377,8 @@ def patch_crash_log(data: bytearray):
     subprocess.run(["clang", "--target=aarch64-linux-android", "-O1", "-ffreestanding", "-fPIC", "-fno-stack-protector",
                     "-fno-jump-tables", "-c", ROOT / "tools" / "crashlog.c", "-o", obj], check=True)
 
+    stats = append_zeroed(data, 0x1000)
+
     def link(at):
         script.write_text("SECTIONS { . = %#x; .text : { *(.text.entry) *(.text*) *(.rodata*) } "
                           "/DISCARD/ : { *(.eh_frame*) *(.comment) *(.note*) } }\n" % at)
@@ -299,7 +387,7 @@ def patch_crash_log(data: bytearray):
                        stadium_end_resume=STADIUM_END + 4,
                        stadium_made_resume=STADIUM_MADE + 4,
                        package_resume=PACKAGE_OPENED + 4,
-                       bigfile_name=BIG_FILE_NAME,
+                       bigfile_name=BIG_FILE_NAME, gl_stats=stats, **WATCHED, eglGetProcAddress=GET_PROC,
                        bigfile_path=BIG_FILE_PATH, open_resume=AFTER_OPEN + 4)
         subprocess.run(["ld.lld", "-static", "-e", "entry", "-T", script, obj, "-o", elf,
                         *(f"--defsym={k}={v:#x}" for k, v in symbols.items())], check=True)
@@ -312,7 +400,8 @@ def patch_crash_log(data: bytearray):
     at = append_code(data, link)
     symbols = subprocess.run(["llvm-nm", elf], capture_output=True, text=True, check=True).stdout
     address = {line.split()[2]: int(line.split()[0], 16) for line in symbols.splitlines()}
-    redirect_calls(data, {CRASH_LOG_IMPORTS[n]: address[f"kept_{n}"] for n in ("sigaction", "signal")})
+    redirect_calls(data, {CRASH_LOG_IMPORTS[n]: address[f"kept_{n}"] for n in ("sigaction", "signal")}
+                   | {entry: address[f"watch_{n}"] for n, entry in WATCHED.items()})
     instruction(data, JNI_ONLOAD, JNI_ONLOAD_OLD, branch(JNI_ONLOAD, at), "JNI_OnLoad")
     instruction(data, LUA_THROW, LUA_THROW_OLD, branch(LUA_THROW, address["lua_hook"]), "Lua error log")
     instruction(data, STADIUM_NEW, LUA_THROW_OLD, branch(STADIUM_NEW, address["stadium_hook"]), "stadium log")
