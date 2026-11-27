@@ -147,8 +147,71 @@ SMALL_OBJECTS = 0x9FA9DC
 SMALL_OBJECTS_OLD = 0xD100C3FF    # sub sp, sp, #0x30
 
 
+# renderables:AddSubObject(parent, child) follows the parent even when the script
+# passes none (a renderable this engine could not create): skip such a call.
+ADD_SUB_OBJECT = 0x167A38C
+ADD_SUB_OBJECT_OLD = 0xF94002A8     # ldr x8, [x21]
+ADD_SUB_OBJECT_END = 0x167A3A0
+
+
+# The "final" screen effect reads a field of a graphics handle that is always
+# empty on this platform (only this one use follows it): give the field's use 1.
+FINAL_EFFECT = 0xA2E1E0
+FINAL_EFFECT_OLD = 0xB9401C15       # ldr w21, [x0, #0x1c]
+MOV_W21_1 = 0x52800035
+
+
+# On a camera change the engine switches its "offscreenimagebegin"/"...end" objects,
+# which the newer scripts no longer create. Skip the switch.
+OFFSCREEN = 0x9FC180            # bl <get offscreenimagebegin>
+OFFSCREEN_END = 0x9FC1BC
+
+
+# The screen effects' render methods all work through a graphics handle that is
+# always empty on this platform and crash on it (the engine's own match never drew
+# them here). Each returns at once: {method: (first instruction, effect)}.
+EFFECTS = {0xA277D4: (0xFC1C0FE8, "auto exposure"), 0xA28E00: (0xD101C3FF, "bloom"),
+           0xA2A1F0: (0xD10783FF, "colour cube"), 0xA2BEB0: (0xA9BE53F5, "combiner"),
+           0xA2D9A4: (0xFC1D0FE8, "depth of field"), 0xA2E6E4: (0xD10283FF, "final"),
+           0xA2F218: (0xF81D0FF6, "bloom pre-pass"), 0xA3018C: (0xA9BE53F5, "motion blur"),
+           0xA30DC8: (0xF81E0FF4, "raindrops"), 0xA31B30: (0xF81E0FF4, "distortion"),
+           0xA32000: (0xF81E0FF4, "resolver"), 0xA32FF0: (0xF81E0FF4, "vignette")}
+
+
+# Player::BindNumbers: the 2018 kits do not hold the number textures this engine
+# binds, and it follows the missing one. Shirts go without numbers.
+BIND_NUMBERS = 0xA4F090
+
+
+# The stadium's draw: its list of object bounds is never filled from the 2018
+# stadium, and culling it reads uninitialised memory. The stadium is not drawn.
+STADIUM_DRAW = 0xA58384
+
+
+# The cutscenes' depth-of-field file, read after that file: skipped.
+NIS_DOF = 0x1934954
+
+
 def patch_engine_data(data: bytearray):
+    instruction(data, NIS_DOF, 0xd10603ff, RET, "cutscene depth of field")
+    instruction(data, STADIUM_DRAW, 0xd10403ff, RET, "stadium draw")
+    instruction(data, BIND_NUMBERS, 0xd10703ff, RET, "shirt numbers")
+    for at, (old, name) in EFFECTS.items():
+        instruction(data, at, old, RET, name)
+    instruction(data, OFFSCREEN, branch(OFFSCREEN, 0xA49548, link=True), branch(OFFSCREEN, OFFSCREEN_END),
+                "offscreen switch")
+    instruction(data, FINAL_EFFECT, FINAL_EFFECT_OLD, MOV_W21_1, "final effect")
     instruction(data, SMALL_OBJECTS, SMALL_OBJECTS_OLD, RET, "small object settings")
+
+    def cbz(words, register):           # forwards; too far to reach the engine's code itself
+        return 0xB4000000 | words << 5 | register
+
+    def stub(at):
+        return struct.pack("<5I", cbz(4, 21), cbz(3, 20), ADD_SUB_OBJECT_OLD,
+                           branch(at + 12, ADD_SUB_OBJECT + 4), branch(at + 16, ADD_SUB_OBJECT_END))
+
+    at = append_code(data, stub)
+    instruction(data, ADD_SUB_OBJECT, ADD_SUB_OBJECT_OLD, branch(ADD_SUB_OBJECT, at), "AddSubObject")
 
 
 def patch_menu(data: bytearray, skip_engine: bool):
@@ -191,6 +254,18 @@ JNI_ONLOAD = 0xCDABB0
 JNI_ONLOAD_OLD = 0xD10083FF     # sub sp, sp, #0x20
 CRASH_LOG_IMPORTS = {"__android_log_print": LOG_PRINT, "sigaction": 0x7C17A0, "signal": 0x7C1460,
                      "dl_iterate_phdr": 0x7C2C10}
+LUA_THROW = 0x11DA484          # luaD_throw
+LUA_THROW_OLD = 0xa9be53f5     # stp x21, x20, [sp, #-0x20]!
+STADIUM_NEW = 0xA5767C         # the render scripts' "stadium" constructor (same first instruction)
+STADIUM_END = 0xA57528         # and its destructor
+STADIUM_END_OLD = 0xF81D0FF6   # str x22, [sp, #-0x30]!
+STADIUM_MADE = 0xA576B4        # after the constructor returns
+STADIUM_MADE_OLD = 0xA9417BF3  # ldp x19, x30, [sp, #0x10]
+PACKAGE_OPENED = 0x192FDE0     # in the animation package loader: x23 name, x0 file
+FILE_STATE = 0x1EC7920         # the file system's "state of this operation" (x1)
+BIG_FILE_NAME = 0x4AED2C0      # the big file its loader is on
+AFTER_OPEN = 0x19343E0         # the big-file loader, "mov w8, #3" after its open
+BIG_FILE_PATH = 0x4AED3C0      # the file it opens
 TEXT = (0x7C2F70, 0x7C2F70 + 0x340B740)     # .text
 
 
@@ -219,7 +294,13 @@ def patch_crash_log(data: bytearray):
     def link(at):
         script.write_text("SECTIONS { . = %#x; .text : { *(.text.entry) *(.text*) *(.rodata*) } "
                           "/DISCARD/ : { *(.eh_frame*) *(.comment) *(.note*) } }\n" % at)
-        symbols = dict(CRASH_LOG_IMPORTS, resume=JNI_ONLOAD + 4)
+        symbols = dict(CRASH_LOG_IMPORTS, resume=JNI_ONLOAD + 4, lua_resume_throw=LUA_THROW + 4,
+                       stadium_resume=STADIUM_NEW + 4,
+                       stadium_end_resume=STADIUM_END + 4,
+                       stadium_made_resume=STADIUM_MADE + 4,
+                       package_resume=PACKAGE_OPENED + 4,
+                       bigfile_name=BIG_FILE_NAME,
+                       bigfile_path=BIG_FILE_PATH, open_resume=AFTER_OPEN + 4)
         subprocess.run(["ld.lld", "-static", "-e", "entry", "-T", script, obj, "-o", elf,
                         *(f"--defsym={k}={v:#x}" for k, v in symbols.items())], check=True)
         sections = subprocess.run(["llvm-readelf", "-S", elf], capture_output=True, text=True, check=True).stdout
@@ -233,6 +314,13 @@ def patch_crash_log(data: bytearray):
     address = {line.split()[2]: int(line.split()[0], 16) for line in symbols.splitlines()}
     redirect_calls(data, {CRASH_LOG_IMPORTS[n]: address[f"kept_{n}"] for n in ("sigaction", "signal")})
     instruction(data, JNI_ONLOAD, JNI_ONLOAD_OLD, branch(JNI_ONLOAD, at), "JNI_OnLoad")
+    instruction(data, LUA_THROW, LUA_THROW_OLD, branch(LUA_THROW, address["lua_hook"]), "Lua error log")
+    instruction(data, STADIUM_NEW, LUA_THROW_OLD, branch(STADIUM_NEW, address["stadium_hook"]), "stadium log")
+    instruction(data, STADIUM_END, STADIUM_END_OLD, branch(STADIUM_END, address["stadium_end_hook"]), "stadium end log")
+    instruction(data, STADIUM_MADE, STADIUM_MADE_OLD, branch(STADIUM_MADE, address["stadium_made_hook"]), "stadium made log")
+    instruction(data, PACKAGE_OPENED, 0xF100001F, branch(PACKAGE_OPENED, address["package_hook"]), "package log")
+    instruction(data, FILE_STATE, 0xD5033BBF, branch(FILE_STATE, address["file_state"]), "file state")
+    instruction(data, AFTER_OPEN, 0x320007E8, branch(AFTER_OPEN, address["open_hook"]), "after open")
 
 
 # EA's ExceptionHandlerUnix moves a thread's signal stack to a buffer of its own.

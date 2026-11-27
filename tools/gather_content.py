@@ -28,6 +28,8 @@ from pathlib import Path
 
 import draw_ui
 import look19
+import ebig
+import lua_patch
 import original
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "server"))
@@ -257,6 +259,7 @@ def seasons(source: Path) -> bytes:
     return path.read_bytes()
 
 
+MATCH_ASSET = re.compile(r"_(ANDROID|IPHONE)$|[^\x20-\x7e]")
 ELITE = 3               # card types: 0 bronze, 1 silver, 2 gold, 3 elite and up
 
 
@@ -324,6 +327,10 @@ def originals(names, apk):
     for name, stand_in in STAND_INS.items():
         if name not in listed and stand_in in listed:
             listed[name] = listed[stand_in]
+    # 13.0 runs Lua 5.3; the 2018 render scripts are Lua 5.1 bytecode, which it
+    # cannot load. It gets the newer game's scripts instead (donor_sources).
+    if GAME == 13:
+        listed.pop("fifagen3_LUA", None)
     for name in apk.keys() - {"db_EN_US"}:      # the language database is the exception
         listed.pop(name, None)
     # Our client opens databases without a key, so serve them decrypted.
@@ -398,6 +405,32 @@ def game_database() -> bytes:
     db.commit()
     db.close()
     return path.read_bytes()
+
+
+def game_animations() -> bytes:
+    """The gameplay animations 13.0 reads as one archive; the newer game has them
+    in numbered ones."""
+    parts = donor_sources({f"v1_fifagen3_ANT_1_GAME_{n}_CBAC" for n in range(64)})
+    files = {}
+    for part in parts.values():
+        files.update(ebig.unpack(part))
+    return ebig.pack(files) if files else b""
+
+
+def archive_packages(donor: dict, bundle: bytes):
+    """13.0 opens its animation packages as data/<name>.cbac inside the archives it
+    mounts. The released game's bundle (v1_fifagen3_EBOS) holds the same assets as
+    two such files, common.cbac and ant.cbac: serve those two in the physics
+    archive, under names 13.0 opens, and leave the other packages empty (the
+    engine skips a package it cannot open)."""
+    whole = ebig.unpack(bundle)
+    for name in list(donor):
+        if found := re.fullmatch(r"v\d+_fifagen3_(\w+_PKG|USEDINGAME)", name):
+            files = {f"data/unused_{found[1].lower()}": bytes(16)}
+            if found[1] == "PHYSICS_PKG":
+                files = {"data/common.cbac": whole["data/common.cbac"],
+                         "data/physics_pkg.cbac": whole["data/ant.cbac"]}
+            donor[name] = ebig.pack(files)
 
 
 def donor_sources(wanted):
@@ -541,6 +574,13 @@ def main():
         custom.setdefault(re.sub(r"_V6$", "_V1", re.sub(r"^v6_", "v1_", key)), data)
     lines, replaced, covered = originals(names, apk)
     donor = donor_sources(names - apk.keys() - custom.keys() - covered)
+    if GAME == 13 and "fifagen3_LUA" in donor:      # calls this engine lacks
+        donor["fifagen3_LUA"] = lua_patch.patch(donor["fifagen3_LUA"])[0]
+    if GAME == 13:
+        archive_packages(donor, (original.FILES / original.entries()["v1_fifagen3_EBOS"][0]).read_bytes())
+        if "v1_fifagen3_ANT_1_GAME_CBAC" in names and (choosers := game_animations()):
+            donor["v1_fifagen3_ANT_1_GAME_CBAC"] = choosers
+            custom.pop("v1_fifagen3_ANT_1_GAME_CBAC", None)
     wanted, origin, missing, sources = [], {}, [], {}
     for line in lines:
         name = line.partition("\t")[0]
@@ -563,6 +603,10 @@ def main():
             # A missing translation of a picture is left out: the client then
             # shows the plain one, which a blank stand-in would hide.
             if LOCALISED.search(name) and LOCALISED.sub("", name) in names:
+                continue
+            # Likewise a match asset that does not exist: the engine then tries the
+            # next file its script names, and cannot parse a blank picture.
+            if MATCH_ASSET.search(name):
                 continue
             label, data = "placeholder", placeholder(name)
         if probe := probe_art(name):

@@ -84,6 +84,19 @@ static void handler(int signal, void *info, void *context) {
     LOG("crash signal %d fault address 0x%llx", signal, (unsigned long long)machine[0]);
     describe("pc", pc);
     describe("lr", regs[30]);
+    // In the engine's asset handler x19 holds the group; +0x470 is the scene it
+    // looks the stadium up by, in the table 0x49eda68 of the loaded library.
+    struct lookup at = {regs[30], 0, 0};
+    dl_iterate_phdr(find, &at);
+    if (at.offset == 0x9f68d8) {
+        const uint64_t *table = (const uint64_t *)(regs[30] - 0x9f68d8 + 0x49eda68);
+        const uint64_t *object = (const uint64_t *)table[*(const int *)(regs[19] + 0x470) & 3];
+        LOG("crash x21 %llx object data %llx %llx %llx %llx %llx", (unsigned long long)regs[21],
+            (unsigned long long)object[0], (unsigned long long)object[1], (unsigned long long)object[2],
+            (unsigned long long)object[3], (unsigned long long)object[4]);
+        LOG("crash scene %d stadiums %llx %llx %llx", *(const int *)(regs[19] + 0x470),
+            (unsigned long long)table[0], (unsigned long long)table[1], (unsigned long long)table[2]);
+    }
     for (int i = 0; i < 24 && !(fp & 15) && fp >= sp && fp - sp < 0x800000; i++) {
         const uint64_t *frame = (const uint64_t *)fp;
         describe("frame", frame[1]);
@@ -133,4 +146,124 @@ __attribute__((naked, section(".text.entry"))) void entry(void) {
             "ldp x29, x30, [sp], #32\n"
             "sub sp, sp, #0x20\n"           // displaced
             "b resume\n");
+}
+
+// Log every Lua error. The release build prints none, so a render script that
+// fails just leaves its objects uncreated. Entered in place of luaD_throw(L, status)
+// (L->top at +16; a string's type byte at +12, its text at +32).
+__attribute__((used)) static void log_lua_error(const char *L, int status) {
+    const char *top = *(const char *const *)(L + 16);
+    const char *string = *(const char *const *)(top - 16);
+    int type = *(const int *)(top - 8);
+    if (status > 1 && (type & 0x0F) == 4)
+        LOG("lua error %d: %s", status, string + 32);
+    else if (status > 1)
+        LOG("lua error %d (no message)", status);
+    // A bad loop limit is raised by the interpreter itself, so the running frame
+    // is Lua: show its last instructions (L->ci at +32, ci->savedpc at +40).
+    int limit = 0;
+    if (status > 1 && (type & 0x0F) == 4)
+        for (const char *c = string + 32; *c; c++)
+            if (c[0] == '\'' && c[1] == 'f' && c[2] == 'o') limit = 1;
+    if (limit) {
+        const uint32_t *pc = *(const uint32_t *const *)(*(const char *const *)(L + 32) + 40);
+        for (int i = 8; i > 0; i--)
+            LOG("lua code -%d %08x", i, pc[-i]);
+    }
+}
+
+__attribute__((naked)) void lua_hook(void) {
+    __asm__("stp x0, x1, [sp, #-32]!\n"
+            "str x30, [sp, #16]\n"
+            "bl log_lua_error\n"
+            "ldr x30, [sp, #16]\n"
+            "ldp x0, x1, [sp], #32\n"
+            "stp x21, x20, [sp, #-32]!\n"       // the instruction this replaced
+            "b lua_resume_throw\n");
+}
+
+// Which stadium objects the render scripts create (and for which index).
+__attribute__((used)) static void log_stadium(int index) { LOG("stadium created, index %d", index); }
+
+__attribute__((naked)) void stadium_hook(void) {
+    __asm__("stp x0, x1, [sp, #-32]!\n"
+            "str x30, [sp, #16]\n"
+            "bl log_stadium\n"
+            "ldr x30, [sp, #16]\n"
+            "ldp x0, x1, [sp], #32\n"
+            "stp x21, x20, [sp, #-32]!\n"      // the instruction this replaced
+            "b stadium_resume\n");
+}
+
+__attribute__((used)) static void log_stadium_gone(const uint64_t *object) { LOG("stadium destroyed %llx", (unsigned long long)object); }
+
+__attribute__((naked)) void stadium_end_hook(void) {
+    __asm__("stp x0, x1, [sp, #-32]!\n"
+            "str x30, [sp, #16]\n"
+            "bl log_stadium_gone\n"
+            "ldr x30, [sp, #16]\n"
+            "ldp x0, x1, [sp], #32\n"
+            "str x22, [sp, #-48]!\n"            // the instruction this replaced
+            "b stadium_end_resume\n");
+}
+
+// The object as its constructor leaves it (to compare with it at a crash).
+__attribute__((used)) static void log_stadium_made(const uint64_t *o) {
+    LOG("stadium object %llx: %llx %llx %llx %llx %llx", (unsigned long long)o, (unsigned long long)o[0],
+        (unsigned long long)o[1], (unsigned long long)o[2], (unsigned long long)o[3], (unsigned long long)o[4]);
+}
+
+__attribute__((naked)) void stadium_made_hook(void) {
+    __asm__("mov x0, x20\n"
+            "bl log_stadium_made\n"
+            "ldp x19, x30, [sp, #16]\n"         // the instruction this replaced
+            "b stadium_made_resume\n");
+}
+
+// The animation packages: the loader skips, silently, any it cannot open.
+__attribute__((used)) static void log_package(const char *name, const void *file) {
+    LOG("package %s %s", name, file ? "opened" : "NOT opened");
+}
+
+__attribute__((naked)) void package_hook(void) {
+    __asm__("stp x0, x30, [sp, #-16]!\n"
+            "mov x1, x0\n"
+            "mov x0, x23\n"
+            "bl log_package\n"
+            "ldp x0, x30, [sp], #16\n"
+            "cmp x0, #0\n"                      // the instruction this replaced
+            "b package_resume\n");
+}
+
+// The state of a file operation, asked of a big file that never opened too (there
+// is no handle then, and the engine's getter crashes): say it is finished, and
+// name the file.
+extern __attribute__((visibility("hidden"))) const char bigfile_name[];
+
+int file_state(const void *loader, const char *handle) {
+    if (!handle) {
+        LOG("big file not opened: %.200s", bigfile_name);
+        return 3;
+    }
+    __asm__ volatile("dmb ish");
+    return *(const volatile int *)(handle + 0x38) & 0x0F;
+}
+
+// After the big-file loader opens its file. It is asked for an unnamed one before
+// anything has named it, and then fails further on: go idle (state 12) instead of
+// waiting for the open (3).
+extern __attribute__((visibility("hidden"))) const char bigfile_path[];
+
+__attribute__((used)) static int state_after_open(const void *handle) {
+    LOG("big file open: '%.200s' %s", bigfile_path, handle ? "" : "(no handle)");
+    return handle && bigfile_path[0] ? 3 : 12;
+}
+
+__attribute__((naked)) void open_hook(void) {
+    __asm__("stp x0, x30, [sp, #-16]!\n"
+            "mov x0, x8\n"
+            "bl state_after_open\n"
+            "mov w8, w0\n"
+            "ldp x0, x30, [sp], #16\n"
+            "b open_resume\n");
 }
