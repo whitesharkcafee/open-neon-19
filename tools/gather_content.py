@@ -30,6 +30,9 @@ import draw_ui
 import look19
 import original
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "server"))
+import rpc  # noqa: E402  (the server's protobuf encoding)
+
 ROOT = Path(__file__).resolve().parent.parent
 SHARED = ROOT / "work" / "content"
 SUFFIX = re.compile(r"_(S3TC|ETC1|ETC2|ATC|PVRTC)$")
@@ -179,6 +182,74 @@ def retail_menu(data: bytes) -> bytes:
     return data
 
 
+LOCALISED = re.compile(r"_EN(_US)?$")
+
+
+def encode(fields) -> bytes:
+    """The reverse of rpc.decode."""
+    return b"".join(rpc.group(n, encode(v)) if isinstance(v, list) else
+                    rpc.blob(n, v) if isinstance(v, bytes) else rpc.integer(n, v) for n, v in fields)
+
+
+def hub_config(data: bytes) -> bytes:
+    """proto_HUB_CONFIG lists the menu's changing tiles: repeated entries (1) of
+    {1 tile, 2 shown from, 3 until, 4 image, 5 title, 11 campaign a tap opens, ...}. The mirrored dates ran
+    out in January 2020, so the centre tile gets an entry that lasts, with the
+    KICK-OFF picture a new manager saw (its title is part of the picture)."""
+    kickoff = [(1, b"singlecampaign"), (2, 0), (3, 2**31 - 1), (4, b"campaigntile_OPENNEON_KICKOFF"),
+               (5, b""), (8, 0), (11, b"kickoff")]
+    entries = rpc.decode(data)[0]
+    if not any(dict(entry).get(1) == b"singlecampaign" for _, entry in entries):
+        raise SystemExit("proto_HUB_CONFIG: no singlecampaign tile")
+    return encode([(n, kickoff if dict(entry).get(1) == b"singlecampaign" else entry) for n, entry in entries])
+
+
+ELITE = 3               # card types: 0 bronze, 1 silver, 2 gold, 3 elite and up
+
+
+def dynamic_face(kind: int, tags: str) -> bool:
+    """Elite and better cards, and event cards (no BASE... tag), use the AS face."""
+    return kind >= ELITE or not any(tag.startswith("BASE") for tag in (tags or "").split("|"))
+
+
+def player_cards(source: Path, chemistry: Path) -> bytes:
+    """proto_PLAYERS as the released game reads it.
+
+    * A card lists its face (7) and background (8) versions and the game takes
+      the first; this 2018 copy lists one per card type in every card, so all
+      came out bronze. Elite and better cards, and event cards, use the dynamic
+      face (AS).
+    * Field 33 names the card's chemistry group (proto_CHEMISTRY_CONFIG). Most
+      cards here hold a rating there instead, and the player's details screen
+      crashes on a group that does not exist: they get the group most cards of
+      their position have."""
+    path = WORK / "players.db"
+    shutil.copyfile(source, path)
+    db = sqlite3.connect(path)
+    groups = {dict(entry).get(1) for _, entry in rpc.decode(chemistry.read_bytes())[0]}
+    rows = db.execute("SELECT id, cardType, tags, position, data FROM playerCards").fetchall()
+    usual = {}                              # position: {group: cards}
+    for *_, position, data in rows:
+        if (group := dict(rpc.decode(data)[0]).get(33)) in groups:
+            counts = usual.setdefault(position, {})
+            counts[group] = counts.get(group, 0) + 1
+    common = {position: max(counts, key=counts.get) for position, counts in usual.items()}
+    changed = []
+    for card, kind, tags, position, data in rows:
+        face = b"AS" if dynamic_face(kind, tags) else b""
+        background = b"B%d" % kind
+        fields = rpc.decode(data)[0]
+        group = dict(fields).get(33)
+        if group not in groups:
+            group = common.get(position, b"BASE1")
+        fields = [(n, face if n == 7 else background if n == 8 else group if n == 33 else v) for n, v in fields]
+        changed.append((encode(fields), card))
+    db.executemany("UPDATE playerCards SET data = ? WHERE id = ?", changed)
+    db.commit()
+    db.close()
+    return path.read_bytes()
+
+
 def originals(names, apk):
     """What the mirrored 2018 content provides: manifest lines for files served
     from the mirror, replacements for those the client cannot read as they are,
@@ -203,8 +274,12 @@ def originals(names, apk):
     replaced = {name: plain[src].read_bytes() for name, src in locked.items() if name in names}
     if "db_EN_US" in replaced:
         replaced["db_EN_US"] = add_strings(plain[locked["db_EN_US"]], apk["db_EN_US"])
-    if "mainmenu_MAINMENU" in names & listed.keys():
-        replaced["mainmenu_MAINMENU"] = retail_menu((original.FILES / listed["mainmenu_MAINMENU"][0]).read_bytes())
+    for name, change in (("mainmenu_MAINMENU", retail_menu), ("proto_HUB_CONFIG", hub_config)):
+        if name in names & listed.keys():
+            replaced[name] = change((original.FILES / listed[name][0]).read_bytes())
+    if "proto_PLAYERS" in names & listed.keys():
+        replaced["proto_PLAYERS"] = player_cards(original.FILES / listed["proto_PLAYERS"][0],
+                                                 original.FILES / listed["proto_CHEMISTRY_CONFIG"][0])
     lines = [f"{name}\tcdn:{src}\t{length}\t{crc}" for name, (src, length, crc) in listed.items()
              if name not in locked and name not in replaced]
     return lines, replaced, set(listed)
@@ -320,7 +395,7 @@ def probe_art(name):
     return png(32, 32, (int(r * 255), int(g * 255), int(b * 255), 255))
 
 
-PORTRAIT = re.compile(r"players_\d+_p\d+$")     # a player card's picture
+PORTRAIT = re.compile(r"players_\d+_p\d+(_AS)?$")    # a player card's picture
 
 
 def portraits():
@@ -415,6 +490,10 @@ def main():
                 data = source[name]
                 break
         else:
+            # A missing translation of a picture is left out: the client then
+            # shows the plain one, which a blank stand-in would hide.
+            if LOCALISED.search(name) and LOCALISED.sub("", name) in names:
+                continue
             label, data = "placeholder", placeholder(name)
         if probe := probe_art(name):
             data, label = probe, "probe"

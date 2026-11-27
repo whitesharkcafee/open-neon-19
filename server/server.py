@@ -150,6 +150,12 @@ def batch_reply(body: bytes, status: int, game: int):
         if swapped := re.fullmatch(r"team/swapLineupSlots/(\d+)/(\d+)/\d+", route):
             if original_content():
                 payload = squad.swap(int(swapped[1]), int(swapped[2]))
+        if chapter := re.fullmatch(r"campaign/(\w+)/chapter/get", route):
+            if game == 12 and original_content():
+                payload = campaigns.chapters(chapter[1])
+        if mega := re.fullmatch(r"campaign/(\d+)/chapter/(\d+)/getMega", route):
+            if game == 12 and original_content():
+                payload = campaigns.stanzas(int(mega[1]), int(mega[2]))
         if payload is None and route in HANDLERS:
             # Batch 0 opens a launch: publish then, and answer any later request
             # for the settings with the same manifest.

@@ -42,12 +42,23 @@ NONE = {
     "CatalogServiceG.getRecommendedOutOfCurrencyPackById": (0x224D264, "f04f2de9"),
 }
 NONE_CODE = bytes.fromhex("0010a0e3001080e51eff2fe1")  # mov r1, #0; str r1, [r0]; bx lr
+# A campaign map moves sideways only, as in the released game: where the client works
+# out how far it may move up or down (map height minus screen height), subtract the
+# height from itself instead. {name: (address, bytes there, bytes to put)}
+SIDEWAYS = {
+    "campaign map drag, lower": (0x26FE700, "493b7cee", "4c3b7cee"),
+    "campaign map drag, height": (0x26FE734, "e22b74ee", "e42b74ee"),
+    "campaign map focus": (0x26FEB88, "e00b71ee", "e10b71ee"),
+    "campaign map pan, lower": (0x2703414, "4b4b7eee", "4e4b7eee"),
+    "campaign map pan, height": (0x2703444, "e22b73ee", "e32b73ee"),
+}
 
 
 def patch_menu(data: bytes) -> bytes:
     out = bytearray(data)
     patches = [(name, at, old, RETURN_CODE) for name, (at, old) in RETURN.items()]
     patches += [(name, at, old, NONE_CODE) for name, (at, old) in NONE.items()]
+    patches += [(name, at, old, bytes.fromhex(new)) for name, (at, old, new) in SIDEWAYS.items()]
     for name, at, old, new in patches:
         if out[at:at + len(new)] == new:
             continue                            # done on an earlier run
