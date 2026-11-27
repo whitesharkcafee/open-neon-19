@@ -47,6 +47,10 @@ STANZAS = len(NODES)        # the released Kick-Off counted "0/8"
 # Player cards standing above the player nodes: (card id, x, y). Joelinton,
 # N'Dicka and Brandt, as in the released game.
 PREVIEWS = ((10223334, 218, 77), (10236403, 642, 182), (10212194, 924, 77))
+# What a node plays: stanzaType 2 shows the event panel, for the season that
+# typeRefStr/typeRef names in the released season data (proto_SEASONS_CONFIG).
+EVENT = 2
+GAMES = {1: 9000}           # node 1: "Learn to Shoot" (ftue_shootingTutorial_title)
 COMPONENT = 0x83            # a node that places a layout on the map, not a button
 
 
@@ -72,10 +76,17 @@ def schedule() -> bytes:
 def stanza(number: int) -> bytes:
     icon, x, y = NODES[number - 1]
     out = rpc.integer(1, number) + rpc.blob(2, f"{NAME}_{number}")
-    out += rpc.integer(3, 1) + rpc.integer(5, 1) + rpc.group(8, schedule())
+    out += rpc.integer(3, 1) + rpc.integer(5, EVENT if number in GAMES else 1)
+    if number in GAMES:
+        out += rpc.integer(6, GAMES[number]) + rpc.blob(7, str(GAMES[number]))
+        out += rpc.integer(29, 1)       # the lineups that may play it (squad.py: ours is 1)
+    out += rpc.group(8, schedule())
     for field, value in ((9, 1), (10, int(number == 1)), (11, 0)):
         out += rpc.integer(field, value)
-    out += rpc.blob(15, "openneon_training") + rpc.blob(19, f"campaignicon_ICN_{icon}")
+    title = "CAM_ONB_Stanza_Title_1001" if number == 1 else "openneon_training"
+    out += rpc.blob(15, title) + rpc.blob(19, f"campaignicon_ICN_{icon}")
+    if number == 1:
+        out += rpc.blob(16, "onb_chp1_n1_desc")
     out += rpc.integer(21, x) + rpc.integer(22, y)
     if number < STANZAS:
         out += rpc.group(23, rpc.integer(1, number + 1))

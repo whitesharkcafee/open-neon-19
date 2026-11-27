@@ -25,6 +25,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import rpc
 import campaigns
+import matches
 import squad
 import users
 
@@ -155,6 +156,9 @@ def batch_reply(body: bytes, status: int, game: int):
         if mega := re.fullmatch(r"campaign/(\d+)/chapter/(\d+)/getMega", route):
             if original_content():
                 payload = campaigns.stanzas(int(mega[1]), int(mega[2]))
+        if started := matches.START.fullmatch(route):
+            if original_content():
+                payload = matches.start(started)
         if payload is None and route in HANDLERS:
             # Batch 0 opens a launch: publish then, and answer any later request
             # for the settings with the same manifest.

@@ -140,6 +140,17 @@ PACK_LOOKUPS = (0x29F6100, 0x29F7234, 0x29F9330, 0x29FA438, 0x2A032E4, 0x2A3D51C
 STORE_NONE = 0xF900011F                                 # str xzr, [x8]
 
 
+# FE::FIFA::GameSettingsChanged: the handler fills a renderer helper that the
+# render scripts' "smallobject" object creates. With the 2018 data none exists when
+# a match starts, so it followed a null pointer. (The stadium one is missing too.)
+SMALL_OBJECTS = 0x9FA9DC
+SMALL_OBJECTS_OLD = 0xD100C3FF    # sub sp, sp, #0x30
+
+
+def patch_engine_data(data: bytearray):
+    instruction(data, SMALL_OBJECTS, SMALL_OBJECTS_OLD, RET, "small object settings")
+
+
 def patch_menu(data: bytearray, skip_engine: bool):
     for at in PACK_LOOKUPS:
         instruction(data, at, 0xD63F0120, STORE_NONE, "shop pack lookup")
@@ -265,6 +276,8 @@ def patch_engine(data: bytes, server: str, trace: bool, skip_engine: bool, bare:
     relocate_storage_path(out)
     if skip_engine:
         patch_skip_engine_load(out)
+    else:
+        patch_engine_data(out)
     patch_menu(out, skip_engine)
     if trace:
         patch_trace(out)

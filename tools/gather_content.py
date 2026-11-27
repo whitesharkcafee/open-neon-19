@@ -205,6 +205,58 @@ def hub_config(data: bytes) -> bytes:
     return encode([(n, kickoff if dict(entry).get(1) == b"singlecampaign" else entry) for n, entry in entries])
 
 
+# "Learn to Shoot": season 9000 plays scenario 131. The mirrored data predates the
+# released game's numbers (1 energy; 3,000 coins and 3 XP), so those are set here.
+LEARN_TO_SHOOT = (9000, 131)
+# The rewards a panel lists are an entry of xml_REWARDS_PREVIEW; this one is ours.
+PREVIEW = 900019
+
+
+def rewards_preview(data: bytes) -> bytes:
+    items = "".join(f'<previewItem type="PACKITEM_CURRENCY" itemName="{name}" '
+                    f'amountValueMin="{amount}" guaranteed="true"/>'
+                    for name, amount in (("COIN", 3000), ("XP", 3)))
+    out = data.replace(b"<rewardpreviews>",
+                       f'<rewardpreviews><preview id="{PREVIEW}">{items}</preview>'.encode(), 1)
+    if out == data:
+        raise SystemExit("xml_REWARDS_PREVIEW: no preview list")
+    return out
+
+
+def seasons(source: Path) -> bytes:
+    """proto_SEASONS: table liveevents, one season per row, {1 id, 7 {1 key,
+    2 ChallengeDef {2 scenario, 5 description, 7 energy cost, 8 reward, 9 first-win
+    reward {1 preview card, 2 preview name, 3 coins, 4 xp, 9 pack}}}}."""
+    season_id, scenario = LEARN_TO_SHOOT
+    prize = {1: PREVIEW, 2: b"", 3: 3000, 4: 3, 9: 0}
+    changes = {5: b"onb_chp1_n1_desc", 7: 1}
+    found = []
+
+    def challenge(fields):
+        out = []
+        for number, value in fields:
+            if number in (8, 9):
+                value = [(n, prize.get(n, v)) for n, v in value]
+                value += [(n, v) for n, v in prize.items() if n not in dict(value)]
+            out.append((number, changes.get(number, value)))
+        found.append(scenario)
+        return out
+
+    path = WORK / "seasons.db"
+    path.write_bytes(source.read_bytes())
+    db = sqlite3.connect(path)
+    row = db.execute("SELECT data FROM liveevents WHERE id = ?", (season_id,)).fetchone()
+    fields = [(n, [(k, challenge(v) if k == 2 and dict(v).get(2) == scenario else v)
+                   for k, v in value] if n == 7 else value)
+              for n, value in rpc.decode(row[0] if row else b"")[0]]
+    if not found:
+        raise SystemExit("proto_SEASONS: Learn to Shoot not found")
+    db.execute("UPDATE liveevents SET data = ? WHERE id = ?", (encode(fields), season_id))
+    db.commit()
+    db.close()
+    return path.read_bytes()
+
+
 ELITE = 3               # card types: 0 bronze, 1 silver, 2 gold, 3 elite and up
 
 
@@ -281,9 +333,12 @@ def originals(names, apk):
     replaced = {name: plain[src].read_bytes() for name, src in locked.items() if name in names}
     if "db_EN_US" in replaced:
         replaced["db_EN_US"] = add_strings(plain[locked["db_EN_US"]], apk["db_EN_US"])
-    for name, change in (("mainmenu_MAINMENU", retail_menu), ("proto_HUB_CONFIG", hub_config)):
+    for name, change in (("mainmenu_MAINMENU", retail_menu), ("proto_HUB_CONFIG", hub_config),
+                         ("xml_REWARDS_PREVIEW", rewards_preview)):
         if name in names & listed.keys():
             replaced[name] = change((original.FILES / listed[name][0]).read_bytes())
+    if "proto_SEASONS" in names & listed.keys():
+        replaced["proto_SEASONS"] = seasons(original.FILES / listed["proto_SEASONS"][0])
     # 13.0 reads players from db_PLAYER_BASE (program cards from db_PLAYER_PROGRAM,
     # which stays empty); the tables are the same.
     players = {"proto_PLAYERS", "db_PLAYER_BASE"} & names
@@ -475,6 +530,7 @@ def main():
     # The splash screen needs the APK's first; artwork of our own is listed even
     # before a trace has seen the client ask for it.
     names |= apk.keys() | art.keys() | drawn.keys() | faces.keys() | {"component_SEASONAL"}    # named in our config
+    names |= {"proto_SEASONS", "xml_REWARDS_PREVIEW"}    # rewritten
     listing.write_text("\n".join(sorted(names)) + "\n")
     # Files written for this project (content/, in git) and local ones (work/).
     # Later folders win: content/<game>/ overrides content/ for one version.
