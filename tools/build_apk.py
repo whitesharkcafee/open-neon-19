@@ -125,8 +125,9 @@ def patch_skip_engine_load(data: bytearray):
 # Functions the menus call which cannot work yet (the match engine without its data,
 # or a missing server reply): {address: (original instruction, name)}. Each returns 0
 # at once.
+NIS_PLAYBACK = 0x934D30
 MENU_RETURNS = {
-    0x934D30: (0xD101C3FF, "SetAllowedNISPlayback"),
+    NIS_PLAYBACK: (0xD101C3FF, "SetAllowedNISPlayback"),
     0x25138A4: (0xD10243FF, "store data reply"),             # crashes on an empty one
 }
 
@@ -139,10 +140,12 @@ PACK_LOOKUPS = (0x29F6100, 0x29F7234, 0x29F9330, 0x29FA438, 0x2A032E4, 0x2A3D51C
 STORE_NONE = 0xF900011F                                 # str xzr, [x8]
 
 
-def patch_menu(data: bytearray):
+def patch_menu(data: bytearray, skip_engine: bool):
     for at in PACK_LOOKUPS:
         instruction(data, at, 0xD63F0120, STORE_NONE, "shop pack lookup")
     for at, (old, name) in MENU_RETURNS.items():
+        if at == NIS_PLAYBACK and not skip_engine:
+            continue                                    # works once the engine is there
         instruction(data, at, old, RETURN_0[0], name)
         struct.pack_into("<I", data, at + 4, RETURN_0[1])
 
@@ -262,7 +265,7 @@ def patch_engine(data: bytes, server: str, trace: bool, skip_engine: bool, bare:
     relocate_storage_path(out)
     if skip_engine:
         patch_skip_engine_load(out)
-        patch_menu(out)
+    patch_menu(out, skip_engine)
     if trace:
         patch_trace(out)
     return bytes(out)

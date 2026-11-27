@@ -42,11 +42,12 @@ GAMES = {  # major version: APK, engine inside it, the loading screen layout it 
     13: (ROOT / "apk" / "13" / "original.apk", "lib/arm64-v8a/libFIFAMobileNeon.so", "splash20.xml"),
 }
 GAME = 13                       # set by main()
-# The match engine's data must fit the engine, so 13.0 does not get the 2018 files.
-ENGINE_DATA = re.compile(r"(v\d+_)?fifagen3_|gameplay/")
 # Original files published under a second name: a manager without a club (team 0)
 # wears the game's own badge, and 13.0 renamed the My Team tile's backdrop.
-STAND_INS = {"team_logos_256x256_L0": "team_logos_256x256_L130000", "mainmenu_MYTEAM_DEFAULT": "mainmenu_MYTEAM_BG"}
+STAND_INS = {"team_logos_256x256_L0": "team_logos_256x256_L130000", "mainmenu_MYTEAM_DEFAULT": "mainmenu_MYTEAM_BG",
+             # The small package the engine starts with: the full one holds all it needs,
+             # the cutscene scripts among it.
+             "v1_fifagen3_COMMON_TINY": "v1_fifagen3_COMMON"}
 
 
 def png(width, height, rgba, border=None):
@@ -255,8 +256,6 @@ def originals(names, apk):
     from the mirror, replacements for those the client cannot read as they are,
     and the names covered. The APK's own files come first."""
     listed = original.entries()
-    if GAME == 13:
-        listed = {name: entry for name, entry in listed.items() if not ENGINE_DATA.match(name)}
     if not listed:
         return [], {}, set()
     for name in names - listed.keys():
@@ -264,8 +263,10 @@ def originals(names, apk):
             listed[name] = listed[older]
     for name in names - listed.keys():
         # 12.4 names the engine's databases as paths; the 2018 list as resources.
-        if path := re.fullmatch(r"gameplay/v\d+/(attribdb|attribdbgameplay|setplaydata)/(\w+)\.\w+", name):
-            older = f"v1_{path[1]}_{path[2].upper()}"
+        if path := re.fullmatch(r"gameplay/v\d+/(attribdb|attribdbgameplay|setplaydata)(_64)?/(\w+)\.\w+", name):
+            # arm64 needs the 64-bit attribute databases, whether or not the path says so.
+            wide = "_64" if path[1].startswith("attribdb") and (path[2] or GAME == 13) else ""
+            older = f"v1_{path[1]}{wide}_{path[3].upper()}"
             if older in listed:
                 listed[name] = listed[older]
     for name, stand_in in STAND_INS.items():
