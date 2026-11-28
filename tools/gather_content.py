@@ -227,6 +227,19 @@ def rewards_preview(data: bytes) -> bytes:
     return out
 
 
+def start_flows(data: bytes) -> bytes:
+    """What shows as a match starts. The drill showed the squad lists, which the
+    released drills did not: leave the flows of campaign and skill events (only
+    drills run through them so far) a short wait alone. An empty flow never ends,
+    and the controls stay hidden."""
+    out, count = re.subn(rb'(<matchStartOverlayFlow id="[34]"[^>]*>).*?(\s*</matchStartOverlayFlow>)', rb"\1\2",
+                         data, flags=re.S)
+    out = re.sub(rb'(<matchStartOverlayFlow id="[34]"[^>]*>)', rb'\1<Wait duration="1"/>', out)
+    if count != 2:
+        raise SystemExit("match start flows 3 and 4 not found")
+    return out
+
+
 def seasons(source: Path) -> bytes:
     """proto_SEASONS: table liveevents, one season per row, {1 id, 7 {1 key,
     2 ChallengeDef {2 scenario, 5 description, 7 energy cost, 8 reward, 9 first-win
@@ -343,7 +356,8 @@ def originals(names, apk):
     if "db_EN_US" in replaced:
         replaced["db_EN_US"] = add_strings(plain[locked["db_EN_US"]], apk["db_EN_US"])
     for name, change in (("mainmenu_MAINMENU", retail_menu), ("proto_HUB_CONFIG", hub_config),
-                         ("xml_REWARDS_PREVIEW", rewards_preview)):
+                         ("xml_REWARDS_PREVIEW", rewards_preview),
+                         ("xml_MATCH_START_OVERLAY_FLOW_CONFIG", start_flows)):
         if name in names & listed.keys():
             replaced[name] = change((original.FILES / listed[name][0]).read_bytes())
     if GAME == 13:                              # the drills' scripts, for Lua 5.3

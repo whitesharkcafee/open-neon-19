@@ -423,7 +423,52 @@ void watch_glViewport(int x, int y, int width, int height) {
     glViewport(x, y, width, height);
 }
 
+// The goal frame is handed another camera than the rest of the scene (so it, and
+// likely whatever else shares it, lands off the screen): give it the scene's, as
+// the stadium's meshes have it, applied to the frame's own place in the world.
+// A fix that lives here for now, so only --crash-log builds draw the frame. The
+// frame's parts are known by their index counts.
+#define CAMERA ((volatile float *)&gl_stats[976])       // 16 floats: its four columns
+#define CAMERA_FRAME gl_stats[992]
+static void scene_camera(int count) {
+    extern __attribute__((visibility("hidden"))) volatile unsigned gl_stats[];
+    int part = count == 317 || count == 177 || count == 106 || count == 77;
+    if (!STATE->bound || (!part && (count < 4000 || CAMERA_FRAME == STATE->frames + 1))) return;
+    void (*integers)(unsigned, int *) = (void (*)(unsigned, int *))eglGetProcAddress("glGetIntegerv");
+    int (*location)(unsigned, const char *) = (int (*)(unsigned, const char *))eglGetProcAddress("glGetUniformLocation");
+    void (*values)(unsigned, int, float *) = (void (*)(unsigned, int, float *))eglGetProcAddress("glGetUniformfv");
+    void (*uniform)(int, int, const float *) = (void (*)(int, int, const float *))eglGetProcAddress("glUniform4fv");
+    int program = 0;
+    integers(0x8B8D, &program);
+    char name[] = "WorldViewProjection[0]";
+    int at = location(program, name), placed = location(program, "World[0]");
+    if (at < 0) return;
+    if (!part) {                                // a mesh already in world coordinates
+        if (placed >= 0) return;
+        for (int i = 0; i < 4; i++) {
+            float column[4];
+            name[20] = '0' + i;
+            values(program, location(program, name), column);
+            for (int k = 0; k < 4; k++) CAMERA[4 * i + k] = column[k];
+        }
+        CAMERA_FRAME = STATE->frames + 1;
+        return;
+    }
+    if (placed < 0 || CAMERA_FRAME != STATE->frames + 1) return;
+    char world[] = "World[0]";
+    for (int i = 0; i < 4; i++) {
+        float place[4], column[4];
+        world[6] = '0' + i, name[20] = '0' + i;
+        values(program, location(program, world), place);
+        for (int k = 0; k < 4; k++)
+            column[k] = CAMERA[k] * place[0] + CAMERA[4 + k] * place[1] + CAMERA[8 + k] * place[2] +
+                        CAMERA[12 + k] * place[3];
+        uniform(location(program, name), 1, column);
+    }
+}
+
 void watch_glDrawElements(unsigned mode, int count, unsigned type, const void *indices) {
+    scene_camera(count);
     drawn(count);
     glDrawElements(mode, count, type, indices);
 }
