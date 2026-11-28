@@ -26,6 +26,7 @@ from urllib.parse import parse_qs, urlsplit
 import rpc
 import campaigns
 import matches
+import seasons
 import squad
 import users
 
@@ -159,6 +160,10 @@ def batch_reply(body: bytes, status: int, game: int):
         if started := matches.START.fullmatch(route):
             if original_content():
                 payload = matches.start(started)
+        if route == "season" and original_content():
+            payload = seasons.listing()
+        if matches.UPDATE.fullmatch(route) and original_content():
+            payload = matches.update(b["payload"])
         if payload is None and route in HANDLERS:
             # Batch 0 opens a launch: publish then, and answer any later request
             # for the settings with the same manifest.

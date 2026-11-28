@@ -268,6 +268,113 @@ __attribute__((naked)) void open_hook(void) {
             "b open_resume\n");
 }
 
+// The route to a drill, step by step: the mode the menus choose, the drill block
+// of the match state, the mode a match starts in and the drill file loaded.
+#define SAVE "stp x0, x1, [sp, #-176]!\n stp x2, x3, [sp, #16]\n stp x4, x5, [sp, #32]\n" \
+    "stp x6, x7, [sp, #48]\n stp x8, x9, [sp, #64]\n stp x10, x11, [sp, #80]\n" \
+    "stp x12, x13, [sp, #96]\n stp x14, x15, [sp, #112]\n stp x16, x17, [sp, #128]\n" \
+    "str x30, [sp, #144]\n"
+#define RESTORE "ldr x30, [sp, #144]\n ldp x16, x17, [sp, #128]\n ldp x14, x15, [sp, #112]\n" \
+    "ldp x12, x13, [sp, #96]\n ldp x10, x11, [sp, #80]\n ldp x8, x9, [sp, #64]\n" \
+    "ldp x6, x7, [sp, #48]\n ldp x4, x5, [sp, #32]\n ldp x2, x3, [sp, #16]\n" \
+    "ldp x0, x1, [sp], #176\n"
+
+__attribute__((used)) static void log_mode(int mode) { LOG("drill: menus chose mode %d", mode); }
+__attribute__((used)) static void log_state(const void *drill) { LOG("drill: match state drill block %p", drill); }
+__attribute__((used)) static void log_start(int mode) { LOG("drill: match starts in mode %d", mode); }
+__attribute__((used)) static void log_drill(const char *source) {
+    const char *name = source + 8;      // a string: inline, or a pointer first
+    if (source[0x1f] < 0) name = *(const char *const *)name;
+    LOG("drill: load wanted %d '%.100s'", source[0x28], source[0x28] ? name : "");
+}
+
+// The drill service: its state and flags, whenever they change, and its script's
+// start. The last values seen are kept in the spare end of gl_stats.
+__attribute__((used)) static void log_service(const unsigned char *service, const int *state) {
+    extern __attribute__((visibility("hidden"))) volatile unsigned gl_stats[];
+    unsigned now = 1u | (unsigned)*state << 8 | service[0x21670] << 16 | service[0x21671] << 20 |
+                   service[0x21672] << 24 | service[0x21673] << 28;
+    if (gl_stats[900] == now) return;
+    gl_stats[900] = now;
+    LOG("drill: service state %d flags %d %d %d %d", *state, service[0x21670], service[0x21671],
+        service[0x21672], service[0x21673]);
+}
+__attribute__((used)) static void log_script(void) { LOG("drill: script starts"); }
+
+__attribute__((naked)) void service_hook(void) {
+    __asm__(SAVE "mov x0, x19\n mov x1, x24\n bl log_service\n" RESTORE "ldr w8, [x24]\n b service_resume\n");
+}
+__attribute__((naked)) void script_hook(void) {
+    __asm__(SAVE "bl log_script\n" RESTORE "sub sp, sp, #0x90\n b script_resume\n");
+}
+
+// The checks that give the screen the drill's display instead of a match's.
+__attribute__((used)) static void log_hud(const char *what, unsigned long value) {
+    LOG("hud: %s %#lx", what, value);
+}
+static const char what_hudtype[] __attribute__((used)) = "match type";
+__attribute__((naked)) void hudtype_hook(void) {
+    __asm__(SAVE "mov x1, x0\n adrp x0, what_hudtype\n add x0, x0, :lo12:what_hudtype\n bl log_hud\n" RESTORE
+            "cmp w0, #0x3\n b hudtype_resume\n");
+}
+static const char what_hudservice[] __attribute__((used)) = "passed the first check, service";
+__attribute__((naked)) void hudservice_hook(void) {
+    __asm__(SAVE "mov x1, x21\n adrp x0, what_hudservice\n add x0, x0, :lo12:what_hudservice\n bl log_hud\n" RESTORE
+            "ldr x8, [x21]\n b hudservice_resume\n");
+}
+static const char what_hudentry[] __attribute__((used)) = "entry";
+__attribute__((naked)) void hudentry_hook(void) {
+    __asm__(SAVE "mov x1, x8\n adrp x0, what_hudentry\n add x0, x0, :lo12:what_hudentry\n bl log_hud\n" RESTORE
+            "ldr x0, [x8, #0x18]\n b hudentry_resume\n");
+}
+static const char what_hudvalue[] __attribute__((used)) = "entry value (4: match)";
+__attribute__((naked)) void hudvalue_hook(void) {
+    __asm__(SAVE "mov x1, x0\n adrp x0, what_hudvalue\n add x0, x0, :lo12:what_hudvalue\n bl log_hud\n" RESTORE
+            "cmp w0, #0x4\n b hudvalue_resume\n");
+}
+static const char what_hudmatch[] __attribute__((used)) = "falls back to a match";
+__attribute__((naked)) void hudmatch_hook(void) {
+    __asm__(SAVE "mov x1, xzr\n adrp x0, what_hudmatch\n add x0, x0, :lo12:what_hudmatch\n bl log_hud\n" RESTORE
+            "ldr x21, [x19, #0x4d0]\n b hudmatch_resume\n");
+}
+
+static const char what_hudmethod[] __attribute__((used)) = "asked of (offset from log_hud)";
+__attribute__((naked)) void hudmethod_hook(void) {
+    __asm__(SAVE "adrp x1, log_hud\n add x1, x1, :lo12:log_hud\n sub x1, x9, x1\n adrp x0, what_hudmethod\n add x0, x0, :lo12:what_hudmethod\n bl log_hud\n" RESTORE
+            "add x8, sp, #0x2e8\n b hudmethod_resume\n");
+}
+
+static const char what_chid0[] __attribute__((used)) = "current season";
+static const char what_chid1[] __attribute__((used)) = "current week";
+static const char what_chid2[] __attribute__((used)) = "current challenge";
+__attribute__((naked)) void chid_hook(void) {
+    __asm__(SAVE "mov x1, x22\n adrp x0, what_chid0\n add x0, x0, :lo12:what_chid0\n bl log_hud\nmov x1, x23\n adrp x0, what_chid1\n add x0, x0, :lo12:what_chid1\n bl log_hud\nmov x1, x21\n adrp x0, what_chid2\n add x0, x0, :lo12:what_chid2\n bl log_hud\n" RESTORE
+            "add x8, sp, #0x18\n b chid_resume\n");
+}
+static const char what_chweek0[] __attribute__((used)) = "week found";
+__attribute__((naked)) void chweek_hook(void) {
+    __asm__(SAVE "ldr x1, [sp, #64]\n adrp x0, what_chweek0\n add x0, x0, :lo12:what_chweek0\n bl log_hud\n" RESTORE
+            "ldr x0, [x8, #0x18]\n b chweek_resume\n");
+}
+static const char what_chfound0[] __attribute__((used)) = "challenge";
+__attribute__((naked)) void chfound_hook(void) {
+    __asm__(SAVE "ldr x1, [sp, #64]\n adrp x0, what_chfound0\n add x0, x0, :lo12:what_chfound0\n bl log_hud\n" RESTORE
+            "str x8, [x19]\n b chfound_resume\n");
+}
+
+__attribute__((naked)) void mode_hook(void) {
+    __asm__(SAVE "mov x0, x1\n bl log_mode\n" RESTORE "ldr w8, [x0, #0x10]\n b mode_resume\n");
+}
+__attribute__((naked)) void state_hook(void) {
+    __asm__(SAVE "ldr x0, [sp, #216]\n bl log_state\n" RESTORE "ldr x0, [sp, #0x28]\n b state_resume\n");
+}
+__attribute__((naked)) void start_hook(void) {
+    __asm__(SAVE "bl log_start\n" RESTORE "mov w20, w0\n b start_resume\n");
+}
+__attribute__((naked)) void drill_hook(void) {
+    __asm__(SAVE "mov x0, x1\n bl log_drill\n" RESTORE "sub sp, sp, #0x160\n b drill_resume\n");
+}
+
 // What is drawn, and to where, and the picture brought to the screen: the 3D
 // scene stays in off-screen buffers (its copy to the screen is a screen effect the
 // engine cannot run), so after the screen is cleared the buffer that took the most

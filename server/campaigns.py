@@ -21,6 +21,7 @@ Reply to game/campaign/<id>/chapter/<id>/getMega: MegaStanzaList
 import json
 
 import rpc
+import users
 
 NAME = "kickoff"
 TAG = "mobilemaster"        # server/data/settings.json: mobilemaster_campaign_name_tag
@@ -62,7 +63,10 @@ def chapters(name: str) -> bytes:
         chapter += rpc.integer(number, value)
     chapter += (rpc.blob(12, "openneon_training") + rpc.blob(13, "openneon_training")
                 + rpc.blob(15, MAP) + rpc.blob(16, "6") + rpc.blob(17, "3"))
-    for number, value in ((20, 1), (21, ORANGE), (22, ORANGE), (23, ORANGE), (24, 0), (25, STANZAS), (27, 1)):
+    won = users.won()
+    highlight = min(set(range(1, STANZAS + 1)) - won, default=STANZAS)
+    for number, value in ((20, highlight), (21, ORANGE), (22, ORANGE), (23, ORANGE), (24, len(won)),
+                          (25, STANZAS), (27, 1)):
         chapter += rpc.integer(number, value)
     return rpc.integer(1, 1) + rpc.blob(2, NAME) + rpc.group(3, chapter)
 
@@ -81,7 +85,10 @@ def stanza(number: int) -> bytes:
         out += rpc.integer(6, GAMES[number]) + rpc.blob(7, str(GAMES[number]))
         out += rpc.integer(29, 1)       # the lineups that may play it (squad.py: ours is 1)
     out += rpc.group(8, schedule())
-    for field, value in ((9, 1), (10, int(number == 1)), (11, 0)):
+    won = users.won()
+    # A node opens when the one before it is won, once there is something to play.
+    unlocked = number in GAMES and (number == 1 or number - 1 in won)
+    for field, value in ((9, 1), (10, int(unlocked)), (11, int(number in won))):
         out += rpc.integer(field, value)
     title = "CAM_ONB_Stanza_Title_1001" if number == 1 else "openneon_training"
     out += rpc.blob(15, title) + rpc.blob(19, f"campaignicon_ICN_{icon}")

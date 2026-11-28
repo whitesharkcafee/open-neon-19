@@ -223,13 +223,35 @@ SORT_ENTRY_OLD = 0xF9400008
 SORT_LOOP, SORT_DONE = 0xA38568, 0xA385B8
 
 
+# Starting the drill gives the user's team its direction of play, and the engine
+# then mirrors the drill along the pitch: the ball starts in the user's own half and
+# the script resets at once. Give it the other direction.
+DRILL_SIDE = 0x3954854         # and w1, w20, #1  ->  eor w1, w20, #1
+# The drill's modes (5, 6) also set its service to go again whatever happened, so a
+# won drill restarts for ever. Ignore that switch where the attempt is judged: a win
+# ends the drill, anything else still repeats it.
+DRILL_ENDS = 0x1D3F350         # cbnz w11, <repeat>
+# gameplay_setCurrentGameMode turns the menus' mode into the engine's. Only engine
+# modes 5 and 6 start with a drill file; Kick-Off's event runs in menu mode 2, so
+# that one is made engine mode 6, in place of menu mode 1 (until the menus can be
+# led to choose it themselves). gameplay_updateMatchState then names VSAGameBase.tg
+# for those modes instead of the match state's drill: skip that.
+DRILL_MODE = 0x9A5CD8          # cmp w0, #1
+DRILL_NAME, DRILL_FROM_STATE = 0x9BCE4C, 0x9BCF5C     # the mode test after the first
+
+
 def patch_engine_data(data: bytearray):
+    instruction(data, DRILL_MODE, 0x7100041F, 0x7100081F, "drill mode")
+    instruction(data, DRILL_SIDE, 0x12000281, 0x52000281, "drill side")
+    instruction(data, DRILL_ENDS, 0x3500090b, 0xD503201F, "drill ending")
+    instruction(data, DRILL_NAME, 0xF9400268, branch(DRILL_NAME, DRILL_FROM_STATE), "drill name")
     def cull(at):
-        # lsr x9, x1, #32; mov w10, #0xcdcdcdcd (2); cmp w9, w10; b.eq skip;
-        # cbz x1, skip; bl cull; b back; skip: b end
-        return struct.pack("<9I", 0xD360FC29, 0x5299B9AA, 0x72B9B9AA, 0x6B0A013F, 0x54000080, 0xB4000061,
-                           branch(at + 24, CULL, link=True), branch(at + 28, STADIUM_CULL + 4),
-                           branch(at + 32, STADIUM_CULL_END))
+        # A heap pointer is 0x7_________; anything else, or an absurd count, is
+        # unfilled: lsr x9, x1, #36; cmp w9, #7; b.ne skip; lsr w9, w2, #16;
+        # cbnz w9, skip; bl cull; b back; skip: b end
+        return struct.pack("<8I", 0xD364FC29, 0x71001D3F, 0x540000A1, 0x53107C49, 0x35000069,
+                           branch(at + 20, CULL, link=True), branch(at + 24, STADIUM_CULL + 4),
+                           branch(at + 28, STADIUM_CULL_END))
 
     at = append_code(data, cull)
     instruction(data, STADIUM_CULL, branch(STADIUM_CULL, CULL, link=True), branch(STADIUM_CULL, at),
@@ -318,6 +340,12 @@ def patch_trace(data: bytearray):
     instruction(data, LOOKUP, LOOKUP_OLD, branch(LOOKUP, at), "resource lookup")
 
 
+# Where --crash-log reports the route to a drill, with the instructions replaced.
+DRILL_STEPS = {"mode": (0x9881e8, 0xb9401008), "state": (0x9bcf5c, 0xf94017e0), "start": (0x9611a8, 0x2a0003f4), "drill": (0x3954040, 0xd10583ff),
+               "service": (0x1d3ec7c, 0xb9400308), "script": (0x1d4ba58, 0xd10243ff), "chid": (0x26ec74c, 0x910063e8), "chweek": (0x26ec768, 0xf9400d00), "chfound": (0x26ec7b0, 0xf9000268), "hudmethod": (0x2403140, 0x910ba3e8),
+               "hudtype": (0x2403090, 0x71000c1f), "hudservice": (0x2403110, 0xf94002a8), "hudentry": (0x2403150, 0xf9400d00), "hudvalue": (0x240315c, 0x7100101f), "hudmatch": (0x2403164, 0xf9426a75)}
+
+
 # --crash-log: install tools/crashlog.c's signal handler when the engine loads.
 JNI_ONLOAD = 0xCDABB0
 JNI_ONLOAD_OLD = 0xD10083FF     # sub sp, sp, #0x20
@@ -388,7 +416,8 @@ def patch_crash_log(data: bytearray):
                        stadium_made_resume=STADIUM_MADE + 4,
                        package_resume=PACKAGE_OPENED + 4,
                        bigfile_name=BIG_FILE_NAME, gl_stats=stats, **WATCHED, eglGetProcAddress=GET_PROC,
-                       bigfile_path=BIG_FILE_PATH, open_resume=AFTER_OPEN + 4)
+                       bigfile_path=BIG_FILE_PATH, open_resume=AFTER_OPEN + 4,
+                       **{f"{n}_resume": at_ + 4 for n, (at_, _) in DRILL_STEPS.items()})
         subprocess.run(["ld.lld", "-static", "-e", "entry", "-T", script, obj, "-o", elf,
                         *(f"--defsym={k}={v:#x}" for k, v in symbols.items())], check=True)
         sections = subprocess.run(["llvm-readelf", "-S", elf], capture_output=True, text=True, check=True).stdout
@@ -410,6 +439,8 @@ def patch_crash_log(data: bytearray):
     instruction(data, PACKAGE_OPENED, 0xF100001F, branch(PACKAGE_OPENED, address["package_hook"]), "package log")
     instruction(data, FILE_STATE, 0xD5033BBF, branch(FILE_STATE, address["file_state"]), "file state")
     instruction(data, AFTER_OPEN, 0x320007E8, branch(AFTER_OPEN, address["open_hook"]), "after open")
+    for n, (at_, old) in DRILL_STEPS.items():
+        instruction(data, at_, old, branch(at_, address[f"{n}_hook"]), f"drill {n} log")
 
 
 # EA's ExceptionHandlerUnix moves a thread's signal stack to a buffer of its own.

@@ -26,7 +26,9 @@ import zipfile
 import zlib
 from pathlib import Path
 
+import build_apk
 import draw_ui
+import drill_scripts
 import look19
 import ebig
 import lua_patch
@@ -344,6 +346,18 @@ def originals(names, apk):
                          ("xml_REWARDS_PREVIEW", rewards_preview)):
         if name in names & listed.keys():
             replaced[name] = change((original.FILES / listed[name][0]).read_bytes())
+    if GAME == 13:                              # the drills' scripts, for Lua 5.3
+        with zipfile.ZipFile(build_apk.APK) as z:
+            library = z.read(build_apk.LIB)
+        for name in names & listed.keys():
+            if name.startswith("v1_skillgames_TUTORIAL_"):
+                data = (original.FILES / listed[name][0]).read_bytes()
+                if (ended := drill_scripts.finish(data)) != data:
+                    replaced[name] = ended
+            if name.startswith("v1_sglibs_"):
+                data = (original.FILES / listed[name][0]).read_bytes()
+                if (fixed := drill_scripts.repair(name, data, library)) != data:
+                    replaced[name] = fixed
     if "proto_SEASONS" in names & listed.keys():
         replaced["proto_SEASONS"] = seasons(original.FILES / listed["proto_SEASONS"][0])
     # 13.0 reads players from db_PLAYER_BASE (program cards from db_PLAYER_PROGRAM,
@@ -353,6 +367,11 @@ def originals(names, apk):
         cards = player_cards(original.FILES / listed["proto_PLAYERS"][0],
                              original.FILES / listed["proto_CHEMISTRY_CONFIG"][0])
         replaced.update(dict.fromkeys(players, cards))
+    # The opposing side asks for the kit of team 6004, which in this data is a
+    # red-and-green test pattern: it wears the kit of the team played (242).
+    for kind in ("ANDROID", "IPHONE"):
+        if f"kit_KIT_242_0_0_{kind}" in listed:
+            listed[f"kit_KIT_6004_5_0_{kind}"] = listed[f"kit_KIT_242_0_0_{kind}"]
     lines = [f"{name}\tcdn:{src}\t{length}\t{crc}" for name, (src, length, crc) in listed.items()
              if name not in locked and name not in replaced]
     return lines, replaced, set(listed)

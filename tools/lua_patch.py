@@ -23,7 +23,9 @@ MOVE, LOADK, LOADBOOL, GETTABUP, NEWTABLE, SELF, SUB, LEN = 0, 1, 3, 6, 11, 12, 
 CALL, TAILCALL, RETURN = 36, 37, 38
 # The detail level is one of these strings; used where the function names one.
 LEVELS = {b"GetBECurrentLOD", b"GetBERecommendLOD"}
-LEVEL = (b"BELevelVeryLow", b"BELevelLow")
+# The highest level the function names; if it only names low ones, a value equal to
+# none of them, which takes the higher-detail branch.
+LEVEL = (b"BELevelHigh", b"BELevelMedium")
 # The scripts' object counts the engine keeps in fixed tables: more would run into
 # the next table (sle number 156 landed on the first stadium).
 CAPACITY = {b"nsles": 150, b"nplayers": 33}     # 33 x 10 accessories end where the balls start
@@ -31,7 +33,10 @@ SETTABLE = 10
 GETTABLE = 7
 # Globals this engine does not set, each only a loop's limit: make the loop empty.
 LIMITS = {b"MaxFlashAdboardAssetsNum", b"MaxFlashDecalAssetsNum"}
-FORPREP = 40
+FORPREP, EQ = 40, 31
+# Settings read as off: a kit painted at run time from the team's colours, which
+# this engine cannot generate (it shows a test pattern); the ready kit is used.
+OFF = (b"useTextureComposition",)
 # The scene is drawn into a scaled off-screen buffer (the "drr" object, around the
 # main pass) that only the final screen effect copies to the screen. The engine
 # cannot run that effect, so the buffer is not used: the scene is drawn straight
@@ -108,6 +113,18 @@ class Chunk:
 
     def rewrite(self, code, count, constants):
         words = list(struct.unpack_from(f"<{count}I", self.data, code))
+        # No spectators: the training ground has none, and only drills run so far.
+        # The function that builds the crowd returns at once.
+        if b"crowd_body.fx" in constants and count > 100:
+            words[0] = instruction(RETURN, 0, 1)
+            self.done.append("no crowd")
+        # The two small functions naming the kit's textures choose the generated ones
+        # when the flag is 1, whoever set it: never (the test before the jump goes).
+        if count < 20 and b"useTextureComposition" in constants:
+            for i, word in enumerate(words):
+                if word & 63 == EQ:
+                    words[i] = instruction(MOVE, 1, 1)
+                    self.done.append("ready kit")
         for i, word in enumerate(words):
             if word & 63 == CALL:                   # ContextAddRenderable(pass, drr, ...)
                 loaded = [constants[w >> 14] for w in words[max(i - 8, 0):i] if w & 63 == LOADK
@@ -129,10 +146,16 @@ class Chunk:
                 self.done.append(constants[word >> 14 & 255].decode())
                 continue
             op, a, c = word & 63, word >> 6 & 255, word >> 14 & 511
-            if op != SELF or not c & 256 or constants[c & 255] not in self.stubs:
+            if op != SELF or not c & 256:
                 continue
             name = constants[c & 255]
-            value = self.stubs[name]
+            if name in self.stubs:
+                value = self.stubs[name]
+            elif any(w & 63 == LOADK and w >> 14 < len(constants) and constants[w >> 14] in OFF
+                     for w in words[i + 1:i + 3]):
+                name, value = constants[words[i + 2] >> 14], 0      # settings:GetInt(name)
+            else:
+                continue
             j = next(j for j in range(i + 1, count)
                      if words[j] & 63 in (CALL, TAILCALL) and words[j] >> 6 & 255 == a)
             kind, results = words[j] & 63, words[j] >> 14 & 511

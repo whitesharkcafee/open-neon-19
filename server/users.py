@@ -46,6 +46,8 @@ def database():
             # Cards the manager has moved from the slot they were dealt to.
             db.execute("CREATE TABLE IF NOT EXISTS slots (user INTEGER NOT NULL, card INTEGER NOT NULL, "
                        "position INTEGER NOT NULL, PRIMARY KEY (user, card))")
+            db.execute("CREATE TABLE IF NOT EXISTS stanzas (user INTEGER NOT NULL, stanza INTEGER NOT NULL, "
+                       "PRIMARY KEY (user, stanza))")      # campaign nodes the manager has won
             db.execute(f"INSERT OR IGNORE INTO users (id, created, {', '.join(NEW)}) "
                        f"VALUES (?, ?, {', '.join('?' * len(NEW))})", (ACCOUNT, int(time.time()), *NEW.values()))
             yield db
@@ -73,6 +75,17 @@ def move(cards: dict):
     with database() as db:
         db.executemany("INSERT OR REPLACE INTO slots (user, card, position) VALUES (?, ?, ?)",
                        [(ACCOUNT, card, position) for card, position in cards.items()])
+
+
+def won() -> set:
+    """The campaign nodes the manager has completed."""
+    with database() as db:
+        return {row["stanza"] for row in db.execute("SELECT stanza FROM stanzas WHERE user = ?", (ACCOUNT,))}
+
+
+def complete(stanza: int):
+    with database() as db:
+        db.execute("INSERT OR IGNORE INTO stanzas (user, stanza) VALUES (?, ?)", (ACCOUNT, stanza))
 
 
 def load() -> bytes:
