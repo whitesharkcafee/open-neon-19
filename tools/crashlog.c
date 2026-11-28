@@ -362,6 +362,22 @@ __attribute__((naked)) void chfound_hook(void) {
             "str x8, [x19]\n b chfound_resume\n");
 }
 
+// The sequence after a game: whether it runs, and what decides its branch.
+static const char what_endrun[] __attribute__((used)) = "after the game: sequence entered, service";
+static const char what_endbool[] __attribute__((used)) = "after the game: match setting";
+static const char what_endflag[] __attribute__((used)) = "after the game: flag at +0x100";
+static const char what_endscrim[] __attribute__((used)) = "after the game: score state";
+__attribute__((naked)) void endrun_hook(void) {
+    __asm__(SAVE "mov x1, x0\n adrp x0, what_endrun\n add x0, x0, :lo12:what_endrun\n bl log_hud\n" RESTORE
+            "stp x28, x27, [sp, #-0x60]!\n b endrun_resume\n");
+}
+__attribute__((naked)) void endbool_hook(void) {
+    __asm__(SAVE "and x1, x0, #1\n adrp x0, what_endbool\n add x0, x0, :lo12:what_endbool\n bl log_hud\n"
+            "ldr w1, [x20, #0x100]\n adrp x0, what_endflag\n add x0, x0, :lo12:what_endflag\n bl log_hud\n"
+            "ldr x1, [x20, #0x160]\n adrp x0, what_endscrim\n add x0, x0, :lo12:what_endscrim\n bl log_hud\n"
+            RESTORE "str x28, [sp, #0x30]\n b endbool_resume\n");
+}
+
 __attribute__((naked)) void mode_hook(void) {
     __asm__(SAVE "mov x0, x1\n bl log_mode\n" RESTORE "ldr w8, [x0, #0x10]\n b mode_resume\n");
 }
@@ -455,6 +471,13 @@ static void scene_camera(int count) {
         return;
     }
     if (placed < 0 || CAMERA_FRAME != STATE->frames + 1) return;
+    // Only a mesh standing as a goal does (a model in metres, on a goal line):
+    // other meshes of these sizes keep their camera (one, changed, hid the scene).
+    float scale[4], at_line[4];
+    values(program, placed, scale);
+    values(program, location(program, "World[3]"), at_line);
+    float along = at_line[0] < 0 ? -at_line[0] : at_line[0];
+    if (scale[0] != 100.0f || along < 5000.0f || along > 5600.0f || at_line[1] != 0.0f || at_line[2] != 0.0f) return;
     char world[] = "World[0]";
     for (int i = 0; i < 4; i++) {
         float place[4], column[4];

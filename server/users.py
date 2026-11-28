@@ -48,6 +48,8 @@ def database():
                        "position INTEGER NOT NULL, PRIMARY KEY (user, card))")
             db.execute("CREATE TABLE IF NOT EXISTS stanzas (user INTEGER NOT NULL, stanza INTEGER NOT NULL, "
                        "PRIMARY KEY (user, stanza))")      # campaign nodes the manager has won
+            # When the energy of a manager short of the cap last began to refill.
+            db.execute("CREATE TABLE IF NOT EXISTS refills (user INTEGER PRIMARY KEY, since INTEGER NOT NULL)")
             db.execute(f"INSERT OR IGNORE INTO users (id, created, {', '.join(NEW)}) "
                        f"VALUES (?, ?, {', '.join('?' * len(NEW))})", (ACCOUNT, int(time.time()), *NEW.values()))
             yield db
@@ -88,15 +90,44 @@ def complete(stanza: int):
         db.execute("INSERT OR IGNORE INTO stanzas (user, stanza) VALUES (?, ?)", (ACCOUNT, stanza))
 
 
+def refill(db) -> int:
+    """Bring the energy up to date; return when the running refill began."""
+    now = int(time.time())
+    energy = db.execute("SELECT stamina FROM users WHERE id = ?", (ACCOUNT,)).fetchone()["stamina"]
+    row = db.execute("SELECT since FROM refills WHERE user = ?", (ACCOUNT,)).fetchone()
+    since = row["since"] if row else now
+    if energy < currencies.ENERGY_CAP:
+        steps = (now - since) // currencies.REFILL_SECONDS
+        energy = min(currencies.ENERGY_CAP, energy + steps * currencies.REFILL_AMOUNT)
+        since += steps * currencies.REFILL_SECONDS
+    if energy >= currencies.ENERGY_CAP:
+        since = now
+    db.execute("UPDATE users SET stamina = ? WHERE id = ?", (energy, ACCOUNT))
+    db.execute("INSERT OR REPLACE INTO refills (user, since) VALUES (?, ?)", (ACCOUNT, since))
+    return since
+
+
+def spend(energy: int):
+    with database() as db:
+        refill(db)
+        db.execute("UPDATE users SET stamina = MAX(stamina - ?, 0) WHERE id = ?", (energy, ACCOUNT))
+
+
+def reward(coins: int, xp: int):
+    with database() as db:
+        db.execute("UPDATE users SET coins = coins + ?, xp = xp + ? WHERE id = ?", (coins, xp, ACCOUNT))
+
+
 def load() -> bytes:
     with database() as db:
+        since = refill(db)
         user = db.execute("SELECT * FROM users WHERE id = ?", (ACCOUNT,)).fetchone()
     out = rpc.integer(2, user["created"])
     if user["name"]:                    # without one the client asks for it
         out += rpc.blob(10, user["name"])
     for number, value in ((16, 0), (20, 0), (21, user["rating"]), (22, user["rating"]), (23, user["rating"]),
                           (24, user["rating"]), (50, user["coins"]), (51, user["cash"]),
-                          (52, user["stamina"]), (53, currencies.ENERGY_CAP), (54, int(time.time())),
+                          (52, user["stamina"]), (53, currencies.ENERGY_CAP), (54, since),
                           (55, currencies.REFILL_SECONDS), (56, currencies.REFILL_AMOUNT), (57, user["xp"]), (60, user["level"]),
                           (120, 1)):          # every device may play Head to Head
         out += rpc.integer(number, value)

@@ -86,8 +86,8 @@ def stanza(number: int) -> bytes:
         out += rpc.integer(29, 1)       # the lineups that may play it (squad.py: ours is 1)
     out += rpc.group(8, schedule())
     won = users.won()
-    # A node opens when the one before it is won, once there is something to play.
-    unlocked = number in GAMES and (number == 1 or number - 1 in won)
+    # A node opens when the one before it is won (only node 1 has a game so far).
+    unlocked = number == 1 or number - 1 in won
     for field, value in ((9, 1), (10, int(unlocked)), (11, int(number in won))):
         out += rpc.integer(field, value)
     title = "CAM_ONB_Stanza_Title_1001" if number == 1 else "openneon_training"

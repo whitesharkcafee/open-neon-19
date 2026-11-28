@@ -37,6 +37,8 @@ DRILL_FILE = DRILL + ".tg"
 # and takes the reply as the match from then on (an empty one has no settings, and
 # the client crashes reading them).
 UPDATE = re.compile(r"season/challenge/update/(\d+)/(\d+)/(\d+)")
+# What Learn to Shoot costs and pays (the season entry gather_content.py publishes).
+ENERGY, WIN_COINS, WIN_XP = 1, 3000, 3
 SUCCESS = 2         # DrillState.result of a drill that was won
 current = {}        # the last match started: its reply and drill's lineup slots
 
@@ -49,8 +51,10 @@ def update(payload: bytes) -> bytes:
     if progress is None:
         return current["reply"]()
     counts = dict(progress)
-    if counts.get(4) == SUCCESS:
+    if counts.get(4) == SUCCESS and not current["paid"]:
+        current["paid"] = True          # the client may report the win again
         users.complete(current["stanza"])
+        users.reward(WIN_COINS, WIN_XP)
     return current["reply"](tuple(counts.get(n, 0) for n in (2, 3, 4)))
 
 
@@ -80,5 +84,6 @@ def start(route: re.Match) -> bytes:
         return (rpc.integer(1, 1) + rpc.integer(2, SKILL_GAME) + rpc.group(3, head + rpc.group(43, drill) + state)
                 + rpc.group(4, turn) + rpc.integer(5, users.ACCOUNT) + rpc.integer(9, 1))
 
-    current["reply"], current["stanza"] = reply, stanza
+    users.spend(ENERGY)
+    current["reply"], current["stanza"], current["paid"] = reply, stanza, False
     return reply()
