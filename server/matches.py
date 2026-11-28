@@ -12,6 +12,7 @@ takes the last turn's lineups), 5 matchOwnerUid, 9 dummyAiMatch.
 import os
 import re
 
+import notifications
 import rpc
 import squad
 import users
@@ -39,6 +40,8 @@ DRILL_FILE = DRILL + ".tg"
 UPDATE = re.compile(r"season/challenge/update/(\d+)/(\d+)/(\d+)")
 # What Learn to Shoot costs and pays (the season entry gather_content.py publishes).
 ENERGY, WIN_COINS, WIN_XP = 1, 3000, 3
+HOME_WIN = 1        # MatchState.result (assumed)
+MATCH = 1           # the matchId of every match so far
 SUCCESS = 2         # DrillState.result of a drill that was won
 current = {}        # the last match started: its reply and drill's lineup slots
 
@@ -55,7 +58,13 @@ def update(payload: bytes) -> bytes:
         current["paid"] = True          # the client may report the win again
         users.complete(current["stanza"])
         users.reward(WIN_COINS, WIN_XP)
+        notifications.match_won(MATCH, {"COIN": WIN_COINS, "XP": WIN_XP})
     return current["reply"](tuple(counts.get(n, 0) for n in (2, 3, 4)))
+
+
+def just_won(season: int) -> bool:
+    """Whether the match started last is of this season and has been won."""
+    return current.get("paid", False) and current.get("season") == season
 
 
 def start(route: re.Match) -> bytes:
@@ -81,9 +90,13 @@ def start(route: re.Match) -> bytes:
         if result:
             drill += rpc.integer(4, result)
         drill += b"".join(rpc.integer(10, slot) for slot in slots)
-        return (rpc.integer(1, 1) + rpc.integer(2, SKILL_GAME) + rpc.group(3, head + rpc.group(43, drill) + state)
+        # A won drill ends the match: MatchState 19 homeScore and 42 result.
+        outcome = rpc.integer(19, 1) + rpc.integer(42, HOME_WIN) if result == SUCCESS else b""
+        return (rpc.integer(1, MATCH) + rpc.integer(2, SKILL_GAME)
+                + rpc.group(3, head + rpc.group(43, drill) + outcome + state)
                 + rpc.group(4, turn) + rpc.integer(5, users.ACCOUNT) + rpc.integer(9, 1))
 
     users.spend(ENERGY)
     current["reply"], current["stanza"], current["paid"] = reply, stanza, False
+    current["season"] = int(route[1])
     return reply()

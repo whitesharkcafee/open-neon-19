@@ -378,6 +378,64 @@ __attribute__((naked)) void endbool_hook(void) {
             RESTORE "str x28, [sp, #0x30]\n b endbool_resume\n");
 }
 
+// Storing the final score for that sequence: both ways of doing it.
+// The score as the game reports it, each frame, to the screen: ScrimState's whole
+// numbers. A drill leaves the attempt limit (at +0x38) -1, "none", and the screen
+// then shows no attempts; the released drills allow 20 (their LoopCriterias).
+__attribute__((used)) static void fix_score(int *state) {
+    extern __attribute__((visibility("hidden"))) volatile unsigned gl_stats[];
+    if (!state) return;
+    unsigned key = 1;
+    for (int i = 6; i < 18; i++) key = key * 31 + (unsigned)state[i];
+    if (gl_stats[1016] != key && gl_stats[1017] < 200) {
+        gl_stats[1016] = key;
+        gl_stats[1017]++;
+        LOG("score from +0x18: %d %d %d %d %d %d %d %d %d %d %d %d", state[6], state[7], state[8], state[9],
+            state[10], state[11], state[12], state[13], state[14], state[15], state[16], state[17]);
+    }
+    if (state[14] == -1) state[14] = 20;
+}
+__attribute__((naked)) void scoreset_hook(void) {
+    __asm__(SAVE "ldr x0, [x1]\n bl fix_score\n" RESTORE "str x20, [sp, #-0x20]!\n b scoreset_resume\n");
+}
+// The drill display: what it is handed (successes, attempts, points needed, limit)
+// and how far its update gets. It is handed the limit before fix_score sees it.
+__attribute__((used)) static void log_attempts(int successes, int attempts, int needed, int limit) {
+    extern __attribute__((visibility("hidden"))) volatile unsigned gl_stats[];
+    volatile int *last = (volatile int *)&gl_stats[1000];
+    int now[4] = {successes, attempts, needed, limit};
+    for (int i = 0; i < 4; i++)
+        if (now[i] != last[i]) {
+            for (int j = 0; j < 4; j++) last[j] = now[j];
+            LOG("hud: display takes successes %d attempts %d needed %d limit %d", successes, attempts, needed, limit);
+            return;
+        }
+}
+__attribute__((naked)) void attin_hook(void) {
+    __asm__(SAVE "mov w0, w1\n mov w1, w2\n mov w2, w3\n mov w3, w4\n bl log_attempts\n" RESTORE
+            "cmn w4, #1\n mov w16, #20\n csel w4, w16, w4, eq\n stp x23, x22, [sp, #-0x30]!\n b attin_resume\n");
+}
+static const char what_attcount[] __attribute__((used)) = "display: conditions";
+__attribute__((naked)) void attcount_hook(void) {
+    __asm__(SAVE "ldr w1, [x8, #0xc]\n adrp x0, what_attcount\n add x0, x0, :lo12:what_attcount\n bl log_hud\n" RESTORE
+            "ldr w8, [x8, #0xc]\n b attcount_resume\n");
+}
+static const char what_attdone[] __attribute__((used)) = "display: attempts text set";
+__attribute__((naked)) void attdone_hook(void) {
+    __asm__(SAVE "mov x1, xzr\n adrp x0, what_attdone\n add x0, x0, :lo12:what_attdone\n bl log_hud\n" RESTORE
+            "add x1, sp, #0x50\n b attdone_resume\n");
+}
+static const char what_attret[] __attribute__((used)) = "display: update left";
+__attribute__((naked)) void attret_hook(void) {
+    __asm__(SAVE "mov x1, xzr\n adrp x0, what_attret\n add x0, x0, :lo12:what_attret\n bl log_hud\n" RESTORE
+            "ldp x19, x30, [sp, #0xc0]\n b attret_resume\n");
+}
+static const char what_scoreset2[] __attribute__((used)) = "score stored (by the setter)";
+__attribute__((naked)) void scoreset2_hook(void) {
+    __asm__(SAVE "ldr x1, [x1]\n adrp x0, what_scoreset2\n add x0, x0, :lo12:what_scoreset2\n bl log_hud\n" RESTORE
+            "stp x21, x20, [sp, #-0x20]!\n b scoreset2_resume\n");
+}
+
 __attribute__((naked)) void mode_hook(void) {
     __asm__(SAVE "mov x0, x1\n bl log_mode\n" RESTORE "ldr w8, [x0, #0x10]\n b mode_resume\n");
 }
@@ -446,10 +504,13 @@ void watch_glViewport(int x, int y, int width, int height) {
 // frame's parts are known by their index counts.
 #define CAMERA ((volatile float *)&gl_stats[976])       // 16 floats: its four columns
 #define CAMERA_FRAME gl_stats[992]
-static void scene_camera(int count) {
+// A changed setting stays with the shader program, which draws other meshes too and
+// is not given it again: the part's own is returned in kept, to be put back.
+struct kept { int columns[4]; float values[4][4]; };
+static int scene_camera(int count, struct kept *kept) {
     extern __attribute__((visibility("hidden"))) volatile unsigned gl_stats[];
     int part = count == 317 || count == 177 || count == 106 || count == 77;
-    if (!STATE->bound || (!part && (count < 4000 || CAMERA_FRAME == STATE->frames + 1))) return;
+    if (!STATE->bound || (!part && (count < 4000 || CAMERA_FRAME == STATE->frames + 1))) return 0;
     void (*integers)(unsigned, int *) = (void (*)(unsigned, int *))eglGetProcAddress("glGetIntegerv");
     int (*location)(unsigned, const char *) = (int (*)(unsigned, const char *))eglGetProcAddress("glGetUniformLocation");
     void (*values)(unsigned, int, float *) = (void (*)(unsigned, int, float *))eglGetProcAddress("glGetUniformfv");
@@ -458,9 +519,9 @@ static void scene_camera(int count) {
     integers(0x8B8D, &program);
     char name[] = "WorldViewProjection[0]";
     int at = location(program, name), placed = location(program, "World[0]");
-    if (at < 0) return;
+    if (at < 0) return 0;
     if (!part) {                                // a mesh already in world coordinates
-        if (placed >= 0) return;
+        if (placed >= 0) return 0;
         for (int i = 0; i < 4; i++) {
             float column[4];
             name[20] = '0' + i;
@@ -468,16 +529,16 @@ static void scene_camera(int count) {
             for (int k = 0; k < 4; k++) CAMERA[4 * i + k] = column[k];
         }
         CAMERA_FRAME = STATE->frames + 1;
-        return;
+        return 0;
     }
-    if (placed < 0 || CAMERA_FRAME != STATE->frames + 1) return;
+    if (placed < 0 || CAMERA_FRAME != STATE->frames + 1) return 0;
     // Only a mesh standing as a goal does (a model in metres, on a goal line):
     // other meshes of these sizes keep their camera (one, changed, hid the scene).
     float scale[4], at_line[4];
     values(program, placed, scale);
     values(program, location(program, "World[3]"), at_line);
     float along = at_line[0] < 0 ? -at_line[0] : at_line[0];
-    if (scale[0] != 100.0f || along < 5000.0f || along > 5600.0f || at_line[1] != 0.0f || at_line[2] != 0.0f) return;
+    if (scale[0] != 100.0f || along < 5000.0f || along > 5600.0f || at_line[1] != 0.0f || at_line[2] != 0.0f) return 0;
     char world[] = "World[0]";
     for (int i = 0; i < 4; i++) {
         float place[4], column[4];
@@ -486,14 +547,21 @@ static void scene_camera(int count) {
         for (int k = 0; k < 4; k++)
             column[k] = CAMERA[k] * place[0] + CAMERA[4 + k] * place[1] + CAMERA[8 + k] * place[2] +
                         CAMERA[12 + k] * place[3];
-        uniform(location(program, name), 1, column);
+        kept->columns[i] = location(program, name);
+        values(program, kept->columns[i], kept->values[i]);
+        uniform(kept->columns[i], 1, column);
     }
+    return 1;
 }
 
 void watch_glDrawElements(unsigned mode, int count, unsigned type, const void *indices) {
-    scene_camera(count);
+    struct kept kept;
+    int changed = scene_camera(count, &kept);
     drawn(count);
     glDrawElements(mode, count, type, indices);
+    if (!changed) return;
+    void (*uniform)(int, int, const float *) = (void (*)(int, int, const float *))eglGetProcAddress("glUniform4fv");
+    for (int i = 0; i < 4; i++) uniform(kept.columns[i], 1, kept.values[i]);
 }
 
 void watch_glDrawArrays(unsigned mode, int first, int count) {

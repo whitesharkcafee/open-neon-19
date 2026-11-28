@@ -342,8 +342,11 @@ def patch_trace(data: bytearray):
 
 # Where --crash-log reports the route to a drill, with the instructions replaced.
 DRILL_STEPS = {"mode": (0x9881e8, 0xb9401008), "state": (0x9bcf5c, 0xf94017e0), "start": (0x9611a8, 0x2a0003f4), "drill": (0x3954040, 0xd10583ff),
-               "service": (0x1d3ec7c, 0xb9400308), "script": (0x1d4ba58, 0xd10243ff), "endrun": (0x26ed750, 0xa9ba6ffc), "endbool": (0x26edd50, 0xf9001bfc), "chid": (0x26ec74c, 0x910063e8), "chweek": (0x26ec768, 0xf9400d00), "chfound": (0x26ec7b0, 0xf9000268), "hudmethod": (0x2403140, 0x910ba3e8),
-               "hudtype": (0x2403090, 0x71000c1f), "hudservice": (0x2403110, 0xf94002a8), "hudentry": (0x2403150, 0xf9400d00), "hudvalue": (0x240315c, 0x7100101f), "hudmatch": (0x2403164, 0xf9426a75)}
+               "service": (0x1d3ec7c, 0xb9400308), "script": (0x1d4ba58, 0xd10243ff), "scoreset": (0x26f2e28, 0xf81e0ff4), "scoreset2": (0x26f2e6c, 0xa9be53f5), "endrun": (0x26ed750, 0xa9ba6ffc), "endbool": (0x26edd50, 0xf9001bfc), "chid": (0x26ec74c, 0x910063e8), "chweek": (0x26ec768, 0xf9400d00), "chfound": (0x26ec7b0, 0xf9000268), "hudmethod": (0x2403140, 0x910ba3e8),
+               "hudtype": (0x2403090, 0x71000c1f), "hudservice": (0x2403110, 0xf94002a8), "hudentry": (0x2403150, 0xf9400d00), "hudvalue": (0x240315c, 0x7100101f), "hudmatch": (0x2403164, 0xf9426a75),
+               # The drill display taking the score, and the ways out of its update.
+               "attin": (0x2be6598, 0xa9bd5bf7), "attcount": (0x2be6810, 0xb9400d08),
+               "attdone": (0x2be6a90, 0x910143e1), "attret": (0x2be672c, 0xa94c7bf3)}
 
 
 # --crash-log: install tools/crashlog.c's signal handler when the engine loads.

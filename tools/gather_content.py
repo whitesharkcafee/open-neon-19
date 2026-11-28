@@ -227,6 +227,23 @@ def rewards_preview(data: bytes) -> bytes:
     return out
 
 
+def rewards_database() -> bytes:
+    """db_REWARDS_PREVIEW, where 13.0 looks the same entry up (SELECT data FROM
+    rewardsPreview WHERE id = ?): RewardPreview {1 id, 2 item {2 name, 3 type
+    (3 currency), 4 amount, 6 guaranteed, 7 tag}, 5 1}, as the newer game's."""
+    items = [(2, [(2, name), (3, 3), (4, amount), (6, 1), (7, b"GUARANTEED"), (16, 0)])
+             for name, amount in ((b"COIN", 3000), (b"XP", 3))]
+    empty = game_database()
+    path = WORK / "rewards.db"
+    path.write_bytes(empty)
+    db = sqlite3.connect(path)
+    db.execute("INSERT INTO rewardsPreview VALUES (?, ?)",
+               (PREVIEW, encode([(1, PREVIEW), *items, (5, 1), (6, 0), (7, 0)])))
+    db.commit()
+    db.close()
+    return path.read_bytes()
+
+
 def start_flows(data: bytes) -> bytes:
     """What shows as a match starts. The drill showed the squad lists, which the
     released drills did not: leave the flows of campaign and skill events (only
@@ -606,6 +623,9 @@ def main():
     for key, data in list(custom.items()):      # same files under 13.0's version tag
         custom.setdefault(re.sub(r"_V6$", "_V1", re.sub(r"^v6_", "v1_", key)), data)
     lines, replaced, covered = originals(names, apk)
+    if GAME == 13:
+        names.add("db_REWARDS_PREVIEW")
+        replaced["db_REWARDS_PREVIEW"] = rewards_database()
     donor = donor_sources(names - apk.keys() - custom.keys() - covered)
     if GAME == 13 and "fifagen3_LUA" in donor:      # calls this engine lacks
         donor["fifagen3_LUA"] = lua_patch.patch(donor["fifagen3_LUA"])[0]

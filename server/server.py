@@ -26,6 +26,7 @@ from urllib.parse import parse_qs, urlsplit
 import rpc
 import campaigns
 import matches
+import notifications
 import seasons
 import squad
 import users
@@ -160,6 +161,8 @@ def batch_reply(body: bytes, status: int, game: int):
         if started := matches.START.fullmatch(route):
             if original_content():
                 payload = matches.start(started)
+        if re.fullmatch(r"notification/unread/\d+", route) and original_content():
+            payload = notifications.unread()
         if route == "season" and original_content():
             payload = seasons.listing()
         if matches.UPDATE.fullmatch(route) and original_content():

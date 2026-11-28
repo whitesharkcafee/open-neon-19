@@ -55,7 +55,11 @@ def finish(data: bytes) -> bytes:
     """A drill file (plain XML) that gets to its end: 13.0 resets after a goal well
     within the four seconds the tutorials celebrate before declaring the win, and
     the reset abandons the celebration."""
-    return data.replace(b"(wait_ticks 250)", b"(wait_ticks 2)")
+    data = data.replace(b"(wait_ticks 250)", b"(wait_ticks 2)")
+    # Count attempts only: with a time limit too, 13.0 shows the time and leaves the
+    # attempts empty (the released drill showed attempts). Nor reset on "no time".
+    data = data.replace(b'mTimeLimitCheck="1"', b'mTimeLimitCheck="0"')
+    return data.replace(b"(== (lxGetSkillGameTimeRemaining) 0)", b"(== 1 0)")
 
 
 def repair(name: str, data: bytes, library: bytes) -> bytes:
