@@ -35,7 +35,10 @@ import lua_patch
 import original
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "server"))
+import events
+import packs
 import rpc  # noqa: E402  (the server's protobuf encoding)
+from nodes.base import Card, Currency
 
 ROOT = Path(__file__).resolve().parent.parent
 SHARED = ROOT / "work" / "content"
@@ -135,6 +138,7 @@ def language_database(bootstrap: bytes) -> bytes:
             strings.update(properties(z.read(BUNDLED + "lang_BOOTSTRAP_EN_US.properties")))
     strings.update(properties((ROOT / "content" / "strings_EN_US.properties").read_bytes()))
     strings.update(properties(bootstrap))
+    strings.update(events.strings())        # texts written for an event, a map or a node
     rows = list(strings.items())
     # FM19_PROBE_TEXT=<strings dump>: every other key-like string displays as
     # itself, to find out which keys a screen asks for.
@@ -200,45 +204,84 @@ def hub_config(data: bytes) -> bytes:
     """proto_HUB_CONFIG lists the menu's changing tiles: repeated entries (1) of
     {1 tile, 2 shown from, 3 until, 4 image, 5 title, 11 campaign a tap opens, ...}. The mirrored dates ran
     out in January 2020, so the centre tile gets an entry that lasts, with the
-    KICK-OFF picture a new manager saw (its title is part of the picture)."""
-    kickoff = [(1, b"singlecampaign"), (2, 0), (3, 2**31 - 1), (4, b"campaigntile_OPENNEON_KICKOFF"),
-               (5, b""), (8, 0), (11, b"kickoff")]
+    featured event's picture (for Kick-Off, the one a new manager saw: its title is part
+    of the picture)."""
+    event = events.featured()
+    kickoff = [(1, b"singlecampaign"), (2, 0), (3, 2**31 - 1), (4, event["tile"].encode()),
+               (5, b""), (8, 0), (11, event["name"].encode())]
     entries = rpc.decode(data)[0]
     if not any(dict(entry).get(1) == b"singlecampaign" for _, entry in entries):
         raise SystemExit("proto_HUB_CONFIG: no singlecampaign tile")
     return encode([(n, kickoff if dict(entry).get(1) == b"singlecampaign" else entry) for n, entry in entries])
 
 
-# "Learn to Shoot": season 9000 plays scenario 131. The mirrored data predates the
-# released game's numbers (1 energy; 3,000 coins and 3 XP), so those are set here.
-LEARN_TO_SHOOT = (9000, 131)
-# The rewards a panel lists are an entry of xml_REWARDS_PREVIEW; this one is ours.
-PREVIEW = 900019
+# What the map's nodes pay is content/events.json (server/events.py). Each node with a
+# reward has an entry in the rewards database, which its panel lists.
+def preview_item(reward) -> list:
+    """PreviewItem {1 card, 2 name, 3 type (2 player, 3 currency), 4 amount}."""
+    if isinstance(reward, Currency):
+        return [(2, reward.name.encode()), (3, 3), (4, reward.amount)]
+    if isinstance(reward, Card):
+        return [(1, reward.card), (3, 2), (4, 1)]
+    raise TypeError(f"no preview for {reward!r}")
+
+
+def previews() -> dict:
+    """{entry id: [(item fields)]}, the items also having 6 guaranteed and 7 tag."""
+    found = {}
+    for placed in events.placements():
+        if rewards := placed.kind.rewards(placed.node):
+            found[events.PREVIEWS + placed.id] = [preview_item(r) + [(6, 1), (7, b"GUARANTEED"), (16, 0)]
+                                                  for r in rewards]
+    return found
 
 
 def rewards_preview(data: bytes) -> bytes:
-    items = "".join(f'<previewItem type="PACKITEM_CURRENCY" itemName="{name}" '
-                    f'amountValueMin="{amount}" guaranteed="true"/>'
-                    for name, amount in (("COIN", 3000), ("XP", 3)))
-    out = data.replace(b"<rewardpreviews>",
-                       f'<rewardpreviews><preview id="{PREVIEW}">{items}</preview>'.encode(), 1)
+    """The same entries in xml_REWARDS_PREVIEW, which 12.4 reads (currencies only)."""
+    entries = ""
+    for ident, items in previews().items():
+        listed = "".join(f'<previewItem type="PACKITEM_CURRENCY" itemName="{dict(i)[2].decode()}" '
+                         f'amountValueMin="{dict(i)[4]}" guaranteed="true"/>' for i in items if 2 in dict(i))
+        entries += f'<preview id="{ident}">{listed}</preview>'
+    out = data.replace(b"<rewardpreviews>", f"<rewardpreviews>{entries}".encode(), 1)
     if out == data:
         raise SystemExit("xml_REWARDS_PREVIEW: no preview list")
     return out
 
 
 def rewards_database() -> bytes:
-    """db_REWARDS_PREVIEW, where 13.0 looks the same entry up (SELECT data FROM
-    rewardsPreview WHERE id = ?): RewardPreview {1 id, 2 item {2 name, 3 type
-    (3 currency), 4 amount, 6 guaranteed, 7 tag}, 5 1}, as the newer game's."""
-    items = [(2, [(2, name), (3, 3), (4, amount), (6, 1), (7, b"GUARANTEED"), (16, 0)])
-             for name, amount in ((b"COIN", 3000), (b"XP", 3))]
+    """db_REWARDS_PREVIEW, where 13.0 looks an entry up (SELECT data FROM
+    rewardsPreview WHERE id = ?): RewardPreview {1 id, 2 item, 5 1}, as the newer
+    game's."""
     empty = game_database()
     path = WORK / "rewards.db"
     path.write_bytes(empty)
     db = sqlite3.connect(path)
-    db.execute("INSERT INTO rewardsPreview VALUES (?, ?)",
-               (PREVIEW, encode([(1, PREVIEW), *items, (5, 1), (6, 0), (7, 0)])))
+    for ident, items in previews().items():
+        db.execute("INSERT INTO rewardsPreview VALUES (?, ?)",
+                   (ident, encode([(1, ident), *((2, item) for item in items), (5, 1), (6, 0), (7, 0)])))
+    db.commit()
+    db.close()
+    return path.read_bytes()
+
+
+def used_packs() -> list:
+    """The packs (server/packs.py) the events' rewards come in."""
+    return [packs.get(key) for key in sorted({event["pack"] for event in events.listed()})]
+
+
+def cardpacks_database() -> bytes:
+    """db_CARDPACKS_TEXT_CONFIG, where 13.0 looks a pack up: CardPackText {1 id,
+    2 name, 3 title, 4 image, 5 colour, 6 skip the opening popup}, as the engine's
+    parser reads it (the newer game swaps the first two, and crashes this one)."""
+    empty = game_database()
+    path = WORK / "cardpacks.db"
+    path.write_bytes(empty)
+    db = sqlite3.connect(path)
+    for pack in used_packs():
+        record = [(1, pack.id), (2, pack.name.encode()), (3, pack.title.encode()), (4, pack.image.encode()),
+                  (5, pack.colour), (6, 0)]
+        db.execute("INSERT INTO cardpacks_text VALUES (?, ?)", (pack.id, encode(record)))
     db.commit()
     db.close()
     return path.read_bytes()
@@ -260,32 +303,38 @@ def start_flows(data: bytes) -> bytes:
 def seasons(source: Path) -> bytes:
     """proto_SEASONS: table liveevents, one season per row, {1 id, 7 {1 key,
     2 ChallengeDef {2 scenario, 5 description, 7 energy cost, 8 reward, 9 first-win
-    reward {1 preview card, 2 preview name, 3 coins, 4 xp, 9 pack}}}}."""
-    season_id, scenario = LEARN_TO_SHOOT
-    prize = {1: PREVIEW, 2: b"", 3: 3000, 4: 3, 9: 0}
-    changes = {5: b"onb_chp1_n1_desc", 7: 1}
-    found = []
-
-    def challenge(fields):
-        out = []
-        for number, value in fields:
-            if number in (8, 9):
-                value = [(n, prize.get(n, v)) for n, v in value]
-                value += [(n, v) for n, v in prize.items() if n not in dict(value)]
-            out.append((number, changes.get(number, value)))
-        found.append(scenario)
-        return out
-
+    reward {1 preview entry, 2 preview name, 3 coins, 4 xp, 9 pack}}}}. The mirrored
+    data predates the released game's numbers, so each drill node sets its own."""
     path = WORK / "seasons.db"
     path.write_bytes(source.read_bytes())
     db = sqlite3.connect(path)
-    row = db.execute("SELECT data FROM liveevents WHERE id = ?", (season_id,)).fetchone()
-    fields = [(n, [(k, challenge(v) if k == 2 and dict(v).get(2) == scenario else v)
-                   for k, v in value] if n == 7 else value)
-              for n, value in rpc.decode(row[0] if row else b"")[0]]
-    if not found:
-        raise SystemExit("proto_SEASONS: Learn to Shoot not found")
-    db.execute("UPDATE liveevents SET data = ? WHERE id = ?", (encode(fields), season_id))
+    for placed in events.placements():
+        node, spec = placed.node, placed.kind.season_spec(placed.node)
+        if spec is None:
+            continue
+        prize = {1: events.PREVIEWS + node["id"], 2: b"", 3: spec.coins, 4: spec.xp, 9: 0}
+        changes = {7: spec.energy}
+        if description := events.text_key("node", node, "description"):
+            changes[5] = description.encode()
+        found = []
+
+        def challenge(fields):
+            out = []
+            for number, value in fields:
+                if number in (8, 9):
+                    value = [(n, prize.get(n, v)) for n, v in value]
+                    value += [(n, v) for n, v in prize.items() if n not in dict(value)]
+                out.append((number, changes.get(number, value)))
+            found.append(spec.scenario)
+            return out
+
+        row = db.execute("SELECT data FROM liveevents WHERE id = ?", (spec.season,)).fetchone()
+        fields = [(n, [(k, challenge(v) if k == 2 and dict(v).get(2) == spec.scenario else v)
+                       for k, v in value] if n == 7 else value)
+                  for n, value in rpc.decode(row[0] if row else b"")[0]]
+        if not found:
+            raise SystemExit(f"node {node['id']}: season {spec.season} has no scenario {spec.scenario}")
+        db.execute("UPDATE liveevents SET data = ? WHERE id = ?", (encode(fields), spec.season))
     db.commit()
     db.close()
     return path.read_bytes()
@@ -624,8 +673,9 @@ def main():
         custom.setdefault(re.sub(r"_V6$", "_V1", re.sub(r"^v6_", "v1_", key)), data)
     lines, replaced, covered = originals(names, apk)
     if GAME == 13:
-        names.add("db_REWARDS_PREVIEW")
+        names |= {"db_REWARDS_PREVIEW", "db_CARDPACKS_TEXT_CONFIG"} | {pack.image for pack in used_packs()}
         replaced["db_REWARDS_PREVIEW"] = rewards_database()
+        replaced["db_CARDPACKS_TEXT_CONFIG"] = cardpacks_database()
     donor = donor_sources(names - apk.keys() - custom.keys() - covered)
     if GAME == 13 and "fifagen3_LUA" in donor:      # calls this engine lacks
         donor["fifagen3_LUA"] = lua_patch.patch(donor["fifagen3_LUA"])[0]

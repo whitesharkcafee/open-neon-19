@@ -24,6 +24,11 @@ PLAYS = {1: 0, 4: 5, 6: 5, 9: 10, 11: 10, 13: 14, 15: 14, 17: 18, 19: 18, 24: 25
 RATING = 53                     # what a new account starts with in screenshots
 
 
+def available() -> bool:
+    """Whether the original content is mirrored: what needs it is answered only then."""
+    return (MIRROR / "fm19.sqlite").is_file()
+
+
 def mirrored(name: str) -> Path:
     """The mirrored file the original manifest lists under this resource name."""
     db = sqlite3.connect(f"file:{MIRROR / 'fm19.sqlite'}?mode=ro", uri=True)
@@ -58,11 +63,27 @@ def card(number: int, definition: int) -> bytes:
             + rpc.integer(6, 0) + rpc.integer(7, 0))
 
 
-def squad() -> list:
-    """[(card number, position, card definition id, rating)] as the manager has arranged them."""
+BENCHED = -1            # the position of a card in no slot of the lineup
+
+
+def owned() -> list:
+    """[(card number, position, card definition id, rating)] of every card: the
+    starting eleven, then the ones won (benched until the manager fields them)."""
     moved = users.positions()
+    cards = [(position, definition, rating) for position, definition, rating in pick()]
+    if won := users.cards():
+        db = sqlite3.connect(f"file:{mirrored('proto_PLAYERS')}?mode=ro", uri=True)
+        cards += [(BENCHED, definition,
+                   db.execute("SELECT ovr FROM playerCards WHERE id = ?", (definition,)).fetchone()[0])
+                  for definition in won]
+        db.close()
     return [(n, moved.get(n, position), definition, rating)
-            for n, (position, definition, rating) in enumerate(pick(), 1)]
+            for n, (position, definition, rating) in enumerate(cards, 1)]
+
+
+def squad() -> list:
+    """The cards in the lineup, as the manager has arranged them (see owned)."""
+    return [c for c in owned() if c[1] != BENCHED]
 
 
 def lineup(cards: list) -> bytes:
@@ -84,14 +105,36 @@ def lineups(cards: list) -> bytes:
 
 
 def roster_lineup() -> bytes:
-    cards = squad()
-    roster = b"".join(rpc.group(1, card(n, definition)) for n, _, definition, _ in cards)
-    roster += rpc.integer(2, len(cards) + 1)
+    every, cards = owned(), squad()
+    roster = b"".join(rpc.group(1, card(n, definition)) for n, _, definition, _ in every)
+    roster += rpc.integer(2, len(every) + 1)
     return rpc.group(1, roster) + rpc.group(2, lineup(cards)) + rpc.group(3, lineups(cards))
+
+
+def opened(definition: int) -> bytes:
+    """game/card/open/<card definition>: the card won, as a bare PlayerCard, which
+    the client adds to its roster and reveals (UserService._onOpenCardComplete casts
+    the reply to that class). Nothing for a card not won."""
+    won = users.cards()
+    if definition not in won:
+        return None
+    number = len(pick()) + won.index(definition) + 1
+    return card(number, definition)
 
 
 def swap(first: int, second: int) -> bytes:
     """Exchange what is in two slots of the lineup (either may be empty)."""
     other = {first: second, second: first}
     users.move({n: other[position] for n, position, _, _ in squad() if position in other})
+    return roster_lineup()
+
+
+def replace(slot: int, number: int) -> bytes:
+    """game/team/replaceCardOnLineup/<lineup>/<slot>/<card>: field a card. Whoever
+    held the slot takes the card's old place, the bench if it came from there. The
+    reply is a RosterLineup, which the client reads without checking for one."""
+    places = {n: position for n, position, _, _ in owned()}
+    if number in places:
+        out = {n: places[number] for n, position in places.items() if position == slot and n != number}
+        users.move(out | {number: slot})
     return roster_lineup()

@@ -23,5 +23,6 @@
   "currency.name.gems": "CASHGEM",
   "currency.name.mtx": "CASH",
   "currency.name.fifavoucher": "CASH",
-  "currency.name.fans": "FANS"
+  "currency.name.fans": "FANS",
+  "manifest_cache_keepalive": "20d"
 }

@@ -1,0 +1,427 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FM19 event editor</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; font: 14px system-ui, sans-serif; background: #0d1117; color: #e6edf3 }
+  header { display: flex; gap: 8px; align-items: center; padding: 10px 14px; background: #161b22 }
+  header h1 { font-size: 16px; margin: 0 0 0 0 }
+  header select { width: auto; max-width: 220px }
+  header .gap { margin-left: auto }
+  .tabs { display: flex; gap: 6px; margin-bottom: 10px }
+  .tabs button.on { background: #f26a1b; border-color: #f26a1b; outline: 0 }
+  input[type=checkbox] { width: auto }
+  button { font: inherit; padding: 6px 12px; border: 1px solid #30363d; border-radius: 6px; background: #21262d;
+           color: inherit; cursor: pointer }
+  button:hover { border-color: #f26a1b }
+  button.main { background: #f26a1b; border-color: #f26a1b; color: #fff }
+  button:disabled { opacity: .45; cursor: default }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 14px; padding: 14px }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr } }
+  #map { position: relative; width: 100%; overflow: hidden; background: #0b5f6b;
+         border-radius: 8px; user-select: none; touch-action: none }
+  #map img { position: absolute; pointer-events: none }
+  #map svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none }
+  .node, .card { position: absolute; transform: translate(-50%, -50%); cursor: grab; text-align: center }
+  .node { width: 46px; height: 46px; border-radius: 50%; border: 3px solid #888; background: #111;
+          display: grid; place-items: center; font-weight: 700; font-size: 11px }
+  .node.known { border-color: #f26a1b }
+  .node.won::after { content: "✓"; position: absolute; top: -10px; right: -8px; background: #2ea043;
+                     border-radius: 50%; width: 18px; height: 18px; font-size: 12px; line-height: 18px }
+  .card { padding: 4px 8px; background: #e6edf3; color: #111; border-radius: 4px; font-size: 11px;
+          max-width: 110px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+  .on { outline: 3px solid #fff; outline-offset: 2px }
+  aside { background: #161b22; border-radius: 8px; padding: 14px; align-self: start }
+  label { display: block; margin: 8px 0 2px; color: #9da7b1; font-size: 12px }
+  input, select { width: 100%; font: inherit; padding: 5px 8px; border-radius: 6px; border: 1px solid #30363d;
+                  background: #0d1117; color: inherit }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px }
+  .row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 14px }
+  #found { max-height: 190px; overflow: auto; margin-top: 4px }
+  #found button { display: block; width: 100%; text-align: left; margin-top: 2px }
+  pre { margin: 0 14px 14px; padding: 10px; background: #161b22; border-radius: 8px; white-space: pre-wrap;
+        max-height: 220px; overflow: auto }
+  pre.bad { color: #ff7b72 }
+  pre:empty { display: none }
+</style>
+</head>
+<body>
+<header>
+  <h1>Events</h1>
+  <select id="event" title="Event"></select>
+  <select id="chapter" title="Chapter (map)"></select>
+  <button id="add" class="gap">Add node</button>
+  <button id="save">Save</button>
+  <button id="publish" class="main">Save &amp; publish</button>
+</header>
+<main>
+  <div id="map"></div>
+  <aside id="form"></aside>
+</main>
+<pre id="log"></pre>
+<script>
+const $ = s => document.querySelector(s);
+let state, ev, ch, selected = null, tab = "node", dirty = false;
+const names = {};
+const W = () => ch.columns * state.tile, H = () => ch.rows * state.tile;
+const allNodes = () => state.doc.events.flatMap(e => e.chapters.flatMap(c => c.nodes));
+const kindOf = n => state.kinds.find(k => k.name === n.type);
+const hasWidget = (kind, widget) => kind && kind.fields.filter(f => f.widget === widget);
+
+function say(text, bad) { const log = $("#log"); log.textContent = text; log.className = bad ? "bad" : ""; }
+
+async function api(path, body) {
+  const reply = await fetch(path, body && {method: "POST", headers: {"Content-Type": "application/json"},
+                                           body: JSON.stringify(body)});
+  const data = await reply.json();
+  if (!reply.ok) throw new Error(data.error);
+  return data;
+}
+
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+
+async function cardName(id) {
+  if (!(id in names)) {
+    const [hit] = await api("/players?q=" + id);
+    names[id] = hit ? `${hit[2]} ${hit[1]}` : `card ${id}`;
+  }
+  return names[id];
+}
+
+function changed() { dirty = true; }
+
+// The smallest number not used by `taken` (a list of ids), nor by a node with progress.
+function freeId(taken, progress = []) {
+  let id = 1;
+  while (taken.includes(id) || progress.includes(id)) id++;
+  return id;
+}
+
+function drawMap() {
+  const map = $("#map"), W_ = W(), H_ = H();
+  map.replaceChildren();
+  map.style.aspectRatio = `${ch.columns} / ${ch.rows}`;
+  for (let i = 0; i < ch.columns * ch.rows; i++) {
+    const img = el("img", {src: `/map/${ch.map}${i}`, alt: ""});
+    img.style.left = (i % ch.columns) / ch.columns * 100 + "%";
+    img.style.top = Math.floor(i / ch.columns) / ch.rows * 100 + "%";
+    img.style.width = 100 / ch.columns + "%";
+    img.style.height = 100 / ch.rows + "%";
+    img.onerror = () => img.remove();
+    map.append(img);
+  }
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", `0 0 ${W_} ${H_}`);
+  const line = document.createElementNS(svg.namespaceURI, "polyline");
+  line.setAttribute("points", ch.nodes.map(n => `${n.x},${n.y}`).join(" "));
+  line.setAttribute("fill", "none");
+  line.setAttribute("stroke", "#ffffff99");
+  line.setAttribute("stroke-width", "5");
+  svg.append(line);
+  map.append(svg);
+  ch.nodes.forEach((n, i) => {
+    const kind = kindOf(n);
+    const dot = el("div", {className: `node ${n.type}` + (kind ? " known" : "") + (state.won.includes(n.id) ? " won" : "")
+                                       + (n === selected ? " on" : ""), title: `${i + 1}. ${n.type}`},
+                   n.icon === "PLAYER" ? "👤" : n.icon === "MATCH" ? "⚽" : "▲");
+    place(dot, n, "x", "y", line);
+    // A card a node shows on the map has its own place (card_x, card_y).
+    for (const f of hasWidget(kind, "card") || []) {
+      if (!(f.key + "_x" in n)) continue;
+      const card = el("div", {className: "card" + (n === selected ? " on" : "")}, "card");
+      cardName(n[f.key]).then(t => card.textContent = t);
+      place(card, n, f.key + "_x", f.key + "_y");
+    }
+  });
+}
+
+function place(item, node, kx, ky, line) {
+  const map = $("#map");
+  const put = () => { item.style.left = node[kx] / W() * 100 + "%"; item.style.top = node[ky] / H() * 100 + "%"; };
+  put();
+  item.onpointerdown = down => {
+    down.preventDefault();
+    item.setPointerCapture(down.pointerId);
+    const box = map.getBoundingClientRect(), from = {x: node[kx], y: node[ky]};
+    let moved = false;
+    item.onpointermove = move => {
+      const dx = (move.clientX - down.clientX) / box.width * W(), dy = (move.clientY - down.clientY) / box.height * H();
+      if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
+      if (!moved) return;
+      node[kx] = Math.round(Math.min(W(), Math.max(0, from.x + dx)));
+      node[ky] = Math.round(Math.min(H(), Math.max(0, from.y + dy)));
+      put();
+      if (line) line.setAttribute("points", ch.nodes.map(n => `${n.x},${n.y}`).join(" "));
+    };
+    item.onpointerup = () => {
+      item.onpointermove = item.onpointerup = null;
+      if (moved) changed();
+      selected = node;
+      tab = "node";
+      draw();
+    };
+  };
+  map.append(item);
+}
+
+// A labelled input for one setting of `target` (a node, a chapter or an event).
+function field(target, label, key, {number, options, hint, redraw, checkbox, min = 0} = {}) {
+  let input;
+  if (options) {
+    input = el("select");
+    const listed = options.includes(target[key]) || target[key] === undefined ? options : [target[key], ...options];
+    for (const o of listed) input.append(el("option", {value: o, textContent: o}));
+    input.value = target[key];
+  } else if (checkbox) {
+    input = el("input", {type: "checkbox", checked: !!target[key]});
+  } else {
+    input = el("input", {type: number ? "number" : "text", value: target[key] ?? "", placeholder: hint || ""});
+    if (number) input.min = min;
+  }
+  input.onchange = () => {
+    const value = checkbox ? input.checked : number ? Math.max(min, Math.round(Number(input.value) || 0)) : input.value;
+    if ((value === "" && !number) || (checkbox && !value)) delete target[key]; else target[key] = value;
+    changed();
+    if (redraw) redraw(value);
+    draw();
+  };
+  return el("div", {}, el("label", {textContent: label}), input);
+}
+
+// An objective belongs to a season of the game's data, and each season can serve
+// only one node.
+const taken = season => allNodes().some(o => o !== selected && o.season === season);
+const freeGoal = drill => state.goals.find(g => g.drills.includes(drill) && !taken(g.season))
+                          || state.goals.find(g => !taken(g.season));
+
+function useGoal(goal) {
+  if (goal) Object.assign(selected, {season: goal.season, scenario: goal.scenario, opponent: goal.opponent ?? 242});
+}
+
+function goalPicker(f) {
+  const n = selected, input = el("select");
+  const option = g => el("option", {
+    value: `${g.season}/${g.scenario}`, disabled: taken(g.season),
+    textContent: `${g.goal}  (${g.title}, #${g.season})` + (taken(g.season) ? " – used by another node" : "")});
+  const fitting = state.goals.filter(g => g.drills.includes(n.drill));
+  const others = state.goals.filter(g => !g.drills.includes(n.drill));
+  if (fitting.length) input.append(el("optgroup", {label: "Made for this drill"}, ...fitting.map(option)));
+  input.append(el("optgroup", {label: "Other objectives"}, ...others.map(option)));
+  input.value = `${n.season}/${n.scenario}`;
+  input.onchange = () => {
+    useGoal(state.goals.find(g => `${g.season}/${g.scenario}` === input.value));
+    changed(); draw();
+  };
+  return el("div", {}, el("label", {textContent: f.label + " (what the panel asks the player to do)"}), input);
+}
+
+function cardPicker(f) {
+  const n = selected;
+  const found = el("div", {id: "found"});
+  const search = el("input", {type: "search", placeholder: "Search by player name or card id"});
+  const current = el("div", {textContent: "…"});
+  cardName(n[f.key]).then(t => current.textContent = `${t} (card ${n[f.key]})`);
+  let timer;
+  search.oninput = () => {
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      const wanted = search.value;
+      const list = wanted.length > 1 ? await api("/players?q=" + encodeURIComponent(wanted)) : [];
+      if (search.value !== wanted) return;
+      found.replaceChildren(...list.map(([id, name, ovr]) => el("button", {
+        textContent: `${ovr}  ${name}  (${id})`,
+        onclick: () => { n[f.key] = id; names[id] = `${ovr} ${name}`; changed(); draw(); }})));
+      if (wanted.length > 1 && !list.length) found.textContent = "No card found.";
+    }, 250);
+  };
+  return el("div", {}, el("label", {textContent: f.label}), current,
+            el("label", {textContent: "Change it"}), search, found);
+}
+
+// A node takes up its kind's settings, with their defaults, and drops other kinds'.
+function setType(type) {
+  const n = selected, kind = state.kinds.find(k => k.name === type);
+  const mine = new Set(kind.fields.map(f => f.key));
+  for (const other of state.kinds) for (const f of other.fields) if (!mine.has(f.key)) delete n[f.key];
+  n.icon = kind.icon;
+  for (const f of kind.fields) {
+    if (f.default !== null && n[f.key] === undefined) n[f.key] = f.default;
+    if (f.widget === "goal" && n[f.key] === undefined) useGoal(freeGoal(n.drill));
+    if (f.widget === "card") {
+      n[f.key + "_x"] ??= Math.max(0, n.x - 90);
+      n[f.key + "_y"] ??= Math.max(0, n.y - 240);
+    }
+  }
+}
+
+function kindForm(kind) {
+  const parts = [];
+  let row = null, group = "";
+  for (const f of kind.fields) {
+    if (f.hidden) continue;
+    const widget = f.widget === "drill" ? field(selected, f.label, f.key, {options: state.drills, redraw: d => useGoal(freeGoal(d))})
+                 : f.widget === "goal" ? goalPicker(f)
+                 : f.widget === "card" ? cardPicker(f)
+                 : field(selected, f.label, f.key, {number: f.type === "int"});
+    if (f.group && row && group === f.group) row.append(widget);
+    else if (f.group) { row = el("div", {className: "pair"}, widget); parts.push(row); }
+    else { parts.push(widget); row = null; }
+    group = f.group;
+  }
+  return parts;
+}
+
+function nodeForm() {
+  const n = selected;
+  if (!n) return ["Click a node on the map to edit it."];
+  const kind = kindOf(n), nodes = ch.nodes, i = nodes.indexOf(n);
+  const parts = [el("strong", {textContent: `Node ${i + 1} of ${nodes.length} (id ${n.id})`}),
+    field(n, "What it is", "type", {options: state.kinds.map(k => k.name), redraw: setType}),
+    field(n, "Icon", "icon", {options: state.icons}),
+    el("div", {className: "pair"}, field(n, "X", "x", {number: true}), field(n, "Y", "y", {number: true}))];
+  if (kind && kind.titled) parts.push(
+    field(n, "Title", "title", {hint: "text, or a game text key"}),
+    field(n, "Description", "description", {hint: "text, or a game text key"}));
+  if (kind) parts.push(...kindForm(kind));
+  const move = step => () => {
+    nodes.splice(i, 1);
+    nodes.splice(i + step, 0, n);
+    changed(); draw();
+  };
+  parts.push(el("div", {className: "row"},
+    el("button", {textContent: "Earlier", disabled: i === 0, onclick: move(-1)}),
+    el("button", {textContent: "Later", disabled: i === nodes.length - 1, onclick: move(1)}),
+    el("button", {textContent: "Reset progress", disabled: !state.won.includes(n.id), onclick: async () => {
+      try {
+        say((await api("/reset", {id: n.id})).message);
+        state.won = state.won.filter(w => w !== n.id);
+        draw();
+      } catch (e) { say(e.message, true); }
+    }}),
+    el("button", {textContent: "Delete", disabled: nodes.length === 1, onclick: () => {
+      if (!confirm(`Delete node ${i + 1}?`)) return;
+      nodes.splice(i, 1); selected = null; changed(); draw();
+    }})));
+  return parts;
+}
+
+function chapterForm() {
+  const chapters = ev.chapters, i = chapters.indexOf(ch);
+  return [el("strong", {textContent: `Chapter ${i + 1} of ${chapters.length} (id ${ch.id}) of ${ev.name}`}),
+    field(ch, "Title", "title", {hint: "text, or a game text key"}),
+    field(ch, "Description", "description", {hint: "text, or a game text key"}),
+    field(ch, "Picture (its tiles are this name and a number)", "map"),
+    el("div", {className: "pair"}, field(ch, "Columns of tiles", "columns", {number: true, min: 1}),
+       field(ch, "Rows of tiles", "rows", {number: true, min: 1})),
+    field(ch, "Line colour (hex)", "colour"),
+    el("div", {className: "row"},
+      el("button", {textContent: "Add chapter", onclick: addChapter}),
+      el("button", {textContent: "Delete chapter", disabled: chapters.length === 1, onclick: () => {
+        if (!confirm(`Delete chapter ${i + 1} and its nodes?`)) return;
+        chapters.splice(i, 1); ch = chapters[Math.max(0, i - 1)]; selected = ch.nodes[0]; changed(); draw();
+      }}))];
+}
+
+function eventForm() {
+  const events = state.doc.events, i = events.indexOf(ev);
+  return [el("strong", {textContent: `Event ${i + 1} of ${events.length} (id ${ev.id})`}),
+    field(ev, "Name (letters, digits and _)", "name"),
+    field(ev, "Title", "title", {hint: "text, or a game text key"}),
+    field(ev, "Description", "description", {hint: "text, or a game text key"}),
+    field(ev, "Tile picture (a resource name)", "tile"),
+    field(ev, "Card pack its rewards come in", "pack", {options: state.packs}),
+    field(ev, "Tag", "tag"),
+    field(ev, "The main menu's centre tile opens it", "featured", {checkbox: true,
+          redraw: on => { if (on) for (const e of events) if (e !== ev) delete e.featured; }}),
+    el("div", {className: "row"},
+      el("button", {textContent: "Add event", onclick: addEvent}),
+      el("button", {textContent: "Delete event", disabled: events.length === 1, onclick: () => {
+        if (!confirm(`Delete event ${ev.name} with all its chapters?`)) return;
+        events.splice(i, 1); ev = events[Math.max(0, i - 1)]; ch = ev.chapters[0]; selected = ch.nodes[0];
+        changed(); draw();
+      }}))];
+}
+
+function drawChoosers() {
+  const events = state.doc.events;
+  $("#event").replaceChildren(...events.map(e => el("option", {value: e.id, textContent: e.name, selected: e === ev})));
+  $("#chapter").replaceChildren(...ev.chapters.map((c, i) => el("option", {value: c.id,
+    textContent: `Chapter ${i + 1}`, selected: c === ch})));
+}
+
+function drawForm() {
+  const tabs = el("div", {className: "tabs"}, ...[["node", "Node"], ["chapter", "Chapter"], ["event", "Event"]].map(
+    ([name, label]) => el("button", {textContent: label, className: tab === name ? "on" : "",
+                                     onclick: () => { tab = name; draw(); }})));
+  const body = tab === "chapter" ? chapterForm() : tab === "event" ? eventForm() : nodeForm();
+  $("#form").replaceChildren(tabs, ...body);
+}
+
+function draw() { drawChoosers(); drawMap(); drawForm(); }
+
+$("#event").onchange = () => {
+  ev = state.doc.events.find(e => String(e.id) === $("#event").value);
+  ch = ev.chapters[0]; selected = ch.nodes[0]; draw();
+};
+$("#chapter").onchange = () => {
+  ch = ev.chapters.find(c => String(c.id) === $("#chapter").value); selected = ch.nodes[0]; draw();
+};
+
+const ids = pick => state.doc.events.flatMap(pick);
+
+function addChapter() {
+  const next = freeId(ids(e => e.chapters.map(c => c.id)));
+  const node = {id: freeId(allNodes().map(n => n.id), state.won), type: "locked", icon: "MATCH", x: 200, y: 300};
+  ch = {id: next, title: "New chapter", map: ch.map, columns: ch.columns, rows: ch.rows, colour: ch.colour, nodes: [node]};
+  ev.chapters.push(ch); selected = node; tab = "chapter"; changed(); draw();
+}
+
+function addEvent() {
+  const node = {id: freeId(allNodes().map(n => n.id), state.won), type: "locked", icon: "MATCH", x: 200, y: 300};
+  const id = freeId(state.doc.events.map(e => e.id));
+  const chapter = {id: freeId(ids(e => e.chapters.map(c => c.id))), title: "New chapter", map: ch.map,
+                   columns: ch.columns, rows: ch.rows, colour: ch.colour, nodes: [node]};
+  ev = {id, name: `event${id}`, tag: ev.tag, title: "New event", tile: ev.tile, pack: ev.pack, chapters: [chapter]};
+  state.doc.events.push(ev); ch = chapter; selected = node; tab = "event"; changed(); draw();
+}
+
+$("#add").onclick = () => {
+  const last = ch.nodes[ch.nodes.length - 1];
+  selected = {id: freeId(allNodes().map(n => n.id), state.won), type: "locked", icon: "MATCH",
+              x: Math.min(W() - 40, last.x + 140), y: last.y};
+  ch.nodes.push(selected);
+  tab = "node"; changed(); draw();
+};
+
+async function save() {
+  say((await api("/save", {doc: state.doc})).message);
+  dirty = false;
+}
+$("#save").onclick = () => save().catch(e => say(e.message, true));
+$("#publish").onclick = async () => {
+  const button = $("#publish");
+  button.disabled = true;
+  try {
+    await save();
+    say("Publishing, this can take a few minutes…");
+    say((await api("/publish", {})).message);
+  } catch (e) { say(e.message, true); }
+  button.disabled = false;
+};
+window.onbeforeunload = () => dirty ? true : undefined;
+
+api("/state").then(s => {
+  state = s;
+  ev = (state.doc.events.find(e => e.featured)) || state.doc.events[0];
+  ch = ev.chapters[0]; selected = ch.nodes[0]; draw();
+}).catch(e => say(e.message, true));
+</script>
+</body>
+</html>

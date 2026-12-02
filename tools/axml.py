@@ -78,6 +78,15 @@ def set_debuggable(data: bytes) -> bytes:
     return bytes(out)
 
 
+def set_max_aspect(data: bytes, ratio: float) -> bytes:
+    """The game declares the widest screen it was made for (android.max_aspect, 2.1)
+    and Android letterboxes it on anything wider. Declare `ratio` instead."""
+    old = struct.pack("<f", 2.1)
+    if data.count(old) != 1:
+        raise ValueError("expected one 2.1 (android.max_aspect) in the manifest")
+    return data.replace(old, struct.pack("<f", ratio))
+
+
 def rename_manifest(data: bytes, old: str, new: str, classes) -> bytes:
     """classes: set of dotted Java class names, which must not be renamed."""
     kind, header, _ = struct.unpack_from("<HHI", data)

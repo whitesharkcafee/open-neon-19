@@ -1,4 +1,5 @@
-"""The manager's seasons: game/season. So far one live event, Learn to Shoot.
+"""The manager's seasons: game/season. One live event for each node of the maps that plays
+a season of the released data (a drill): its objective, and whether it is won.
 
 Reply: com.ea.fifa.model.season.Seasons {1 header: SeasonsHeader {1 version},
 3 liveEventList: Season {1 id, 4 weekList: SeasonWeek {1 id, 3 index,
@@ -8,7 +9,7 @@ Reply: com.ea.fifa.model.season.Seasons {1 header: SeasonsHeader {1 version},
 Without the season here the client has no current challenge, and shows a drill as
 an ordinary match.
 """
-import campaigns
+import events
 import matches
 import rpc
 import users
@@ -17,9 +18,12 @@ OPEN, PASSED = 1, 4         # Challenge.status
 
 
 def listing() -> bytes:
-    seasons = b""
-    for node, season in campaigns.GAMES.items():
-        won = int(node in users.won())
+    seasons, won_nodes = b"", users.won()
+    for placed in events.placements():
+        season = placed.kind.season(placed.node)
+        if season is None:
+            continue
+        won = int(placed.id in won_nodes)
         # PASSED only for the match just won: the results screen offers "Try Again"
         # for any other status, and the client reads this right after the win.
         status = PASSED if matches.just_won(season) else OPEN

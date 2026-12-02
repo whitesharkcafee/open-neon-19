@@ -497,31 +497,76 @@ void watch_glViewport(int x, int y, int width, int height) {
     glViewport(x, y, width, height);
 }
 
-// The goal frame is handed another camera than the rest of the scene (so it, and
-// likely whatever else shares it, lands off the screen): give it the scene's, as
-// the stadium's meshes have it, applied to the frame's own place in the world.
-// A fix that lives here for now, so only --crash-log builds draw the frame. The
-// frame's parts are known by their index counts.
+// Separately placed meshes (the goals' parts, a drill's mannequins) are handed
+// another camera than the rest of the scene, and so land off the screen: give them
+// the scene's, as the stadium's meshes have it, applied to their own place in the
+// world. A fix that lives here for now, so only --crash-log builds draw them.
 #define CAMERA ((volatile float *)&gl_stats[976])       // 16 floats: its four columns
 #define CAMERA_FRAME gl_stats[992]
+#define CAMERA_BUFFER gl_stats[993]
 // A changed setting stays with the shader program, which draws other meshes too and
-// is not given it again: the part's own is returned in kept, to be put back.
+// is not given it again: the mesh's own is returned in kept, to be put back.
 struct kept { int columns[4]; float values[4][4]; };
+
+// Which separately placed meshes get another camera than the scene's (as a goal's
+// parts do), reported once for each size: the camera times the mesh's World against
+// the WorldViewProjection it is drawn with. Seen sizes are kept in gl_stats.
+static void check_camera(int count) {
+    extern __attribute__((visibility("hidden"))) volatile unsigned gl_stats[];
+    if (!STATE->bound || CAMERA_FRAME != STATE->frames + 1) return;
+    void (*integers)(unsigned, int *) = (void (*)(unsigned, int *))eglGetProcAddress("glGetIntegerv");
+    int (*location)(unsigned, const char *) = (int (*)(unsigned, const char *))eglGetProcAddress("glGetUniformLocation");
+    void (*values)(unsigned, int, float *) = (void (*)(unsigned, int, float *))eglGetProcAddress("glGetUniformfv");
+    int program = 0;
+    integers(0x8B8D, &program);
+    char name[] = "WorldViewProjection[0]", world[] = "World[0]";
+    if (location(program, name) < 0 || location(program, world) < 0) return;
+    float far = 0, size = 0, scale[4], place[4][4];
+    for (int i = 0; i < 4; i++) {
+        float given[4];
+        world[6] = '0' + i, name[20] = '0' + i;
+        values(program, location(program, world), place[i]);
+        values(program, location(program, name), given);
+        for (int k = 0; k < 4; k++) {
+            float expected = CAMERA[k] * place[i][0] + CAMERA[4 + k] * place[i][1] + CAMERA[8 + k] * place[i][2] +
+                             CAMERA[12 + k] * place[i][3];
+            float off = expected - given[k], magnitude = expected < 0 ? -expected : expected;
+            if (off < 0) off = -off;
+            if (off > far) far = off;
+            if (magnitude > size) size = magnitude;
+        }
+    }
+    for (int k = 0; k < 4; k++) scale[k] = place[0][k];
+    // Where each ball model (1830 indices) is drawn, every couple of seconds.
+    if (count == 1830 && STATE->frames % 120 == 0 && gl_stats[1005] < 120) {
+        gl_stats[1005]++;
+        LOG("ball: frame %u at %d %d %d, buffer %u, camera %s", STATE->frames, (int)place[3][0], (int)place[3][1],
+            (int)place[3][2], STATE->bound, far > size * 0.01f ? "differs" : "ok");
+    }
+    unsigned key = (unsigned)count * 2 + (far > size * 0.01f);
+    for (int i = 600; i < 890; i++) {
+        if (gl_stats[i] == key) return;
+        if (gl_stats[i]) continue;
+        gl_stats[i] = key;
+        LOG("camera %s: %d indices, world scale %d/1000, at %d %d %d, buffer %u", key & 1 ? "differs" : "ok", count,
+            (int)(scale[0] * 1000), (int)place[3][0], (int)place[3][1], (int)place[3][2], STATE->bound);
+        return;
+    }
+}
+
 static int scene_camera(int count, struct kept *kept) {
     extern __attribute__((visibility("hidden"))) volatile unsigned gl_stats[];
-    int part = count == 317 || count == 177 || count == 106 || count == 77;
-    if (!STATE->bound || (!part && (count < 4000 || CAMERA_FRAME == STATE->frames + 1))) return 0;
+    if (!STATE->bound) return 0;
     void (*integers)(unsigned, int *) = (void (*)(unsigned, int *))eglGetProcAddress("glGetIntegerv");
     int (*location)(unsigned, const char *) = (int (*)(unsigned, const char *))eglGetProcAddress("glGetUniformLocation");
     void (*values)(unsigned, int, float *) = (void (*)(unsigned, int, float *))eglGetProcAddress("glGetUniformfv");
     void (*uniform)(int, int, const float *) = (void (*)(int, int, const float *))eglGetProcAddress("glUniform4fv");
     int program = 0;
     integers(0x8B8D, &program);
-    char name[] = "WorldViewProjection[0]";
-    int at = location(program, name), placed = location(program, "World[0]");
-    if (at < 0) return 0;
-    if (!part) {                                // a mesh already in world coordinates
-        if (placed >= 0) return 0;
+    char name[] = "WorldViewProjection[0]", world[] = "World[0]";
+    if (location(program, name) < 0) return 0;
+    if (location(program, world) < 0) {         // a mesh already in world coordinates
+        if (count < 4000 || CAMERA_FRAME == STATE->frames + 1) return 0;
         for (int i = 0; i < 4; i++) {
             float column[4];
             name[20] = '0' + i;
@@ -529,33 +574,39 @@ static int scene_camera(int count, struct kept *kept) {
             for (int k = 0; k < 4; k++) CAMERA[4 * i + k] = column[k];
         }
         CAMERA_FRAME = STATE->frames + 1;
+        CAMERA_BUFFER = STATE->bound;
         return 0;
     }
-    if (placed < 0 || CAMERA_FRAME != STATE->frames + 1) return 0;
-    // Only a mesh standing as a goal does (a model in metres, on a goal line):
-    // other meshes of these sizes keep their camera (one, changed, hid the scene).
-    float scale[4], at_line[4];
-    values(program, placed, scale);
-    values(program, location(program, "World[3]"), at_line);
-    float along = at_line[0] < 0 ? -at_line[0] : at_line[0];
-    if (scale[0] != 100.0f || along < 5000.0f || along > 5600.0f || at_line[1] != 0.0f || at_line[2] != 0.0f) return 0;
-    char world[] = "World[0]";
+    // Only where the scene is drawn, and only what stands on or by the pitch (in
+    // centimetres): other passes have cameras of their own.
+    if (CAMERA_FRAME != STATE->frames + 1 || CAMERA_BUFFER != STATE->bound) return 0;
+    float column[4][4], far = 0, size = 0;
     for (int i = 0; i < 4; i++) {
-        float place[4], column[4];
+        float place[4];
         world[6] = '0' + i, name[20] = '0' + i;
         values(program, location(program, world), place);
-        for (int k = 0; k < 4; k++)
-            column[k] = CAMERA[k] * place[0] + CAMERA[4 + k] * place[1] + CAMERA[8 + k] * place[2] +
-                        CAMERA[12 + k] * place[3];
+        if (i == 3 && (place[0] < -6500 || place[0] > 6500 || place[2] < -4500 || place[2] > 4500 ||
+                       place[1] < -100 || place[1] > 500))
+            return 0;
         kept->columns[i] = location(program, name);
         values(program, kept->columns[i], kept->values[i]);
-        uniform(kept->columns[i], 1, column);
+        for (int k = 0; k < 4; k++) {
+            column[i][k] = CAMERA[k] * place[0] + CAMERA[4 + k] * place[1] + CAMERA[8 + k] * place[2] +
+                           CAMERA[12 + k] * place[3];
+            float off = column[i][k] - kept->values[i][k], magnitude = column[i][k] < 0 ? -column[i][k] : column[i][k];
+            if (off < 0) off = -off;
+            if (off > far) far = off;
+            if (magnitude > size) size = magnitude;
+        }
     }
+    if (far <= size * 0.01f) return 0;          // it has the scene's camera already
+    for (int i = 0; i < 4; i++) uniform(kept->columns[i], 1, column[i]);
     return 1;
 }
 
 void watch_glDrawElements(unsigned mode, int count, unsigned type, const void *indices) {
     struct kept kept;
+    check_camera(count);
     int changed = scene_camera(count, &kept);
     drawn(count);
     glDrawElements(mode, count, type, indices);

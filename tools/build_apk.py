@@ -23,7 +23,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import look19
-from axml import rename_manifest, rename_resources, set_debuggable
+from axml import rename_manifest, rename_resources, set_debuggable, set_max_aspect
 import menu_music
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -495,6 +495,7 @@ def patch_engine(data: bytes, server: str, trace: bool, skip_engine: bool, bare:
     return bytes(out)
 
 
+MAX_ASPECT = 3.0        # the widest screen allowed (the game said 2.1; phones are 2.2 and more)
 NSC = "res/xml/network_security_config.xml"
 CDN = b"http://cdn.skum.eamobile.com"
 DIRECTORS = (b"https://syn-dir.sn.eamobile.com", b"https://director-int.sn.eamobile.com",
@@ -651,6 +652,7 @@ def main():
                 data = patch_nsc(data, args.server)
             elif info.filename == "AndroidManifest.xml":
                 data = menu_music.hook_manifest(rename_manifest(data, OLD_ID, NEW_ID, classes))
+                data = set_max_aspect(data, MAX_ASPECT)
                 if args.debuggable:
                     data = set_debuggable(data)
             elif info.filename == "resources.arsc":

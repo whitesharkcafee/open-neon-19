@@ -49,9 +49,9 @@ def fetch(player: int, dynamic: bool):
 def main():
     ids = [int(a) for a in sys.argv[1:]]
     if not ids:
-        import campaigns
+        import events
         import squad
-        ids = [card for _, card, _ in squad.pick()] + [card for card, _, _ in campaigns.PREVIEWS]
+        ids = [card for _, card, _ in squad.pick()] + [card for p in events.placements() for card in p.kind.cards(p.node)]
     folder = ROOT / "work" / "portraits"
     folder.mkdir(parents=True, exist_ok=True)
     database = gather_content.original.FILES / gather_content.original.entries()["proto_PLAYERS"][0]

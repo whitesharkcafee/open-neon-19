@@ -39,9 +39,31 @@ SAY = (b"\nfunction printa(val)\n"
        b"    local function p(v) return string.format('(%.1f %.1f %.1f)', v.x, v.y, v.z) end\n"
        b"    local info = m_fieldInfo and m_fieldInfo.halfLength or 0\n"
        b"    at = ' tick ' .. tostring(lxGetGameTicks()) .. ' shot ' .. tostring(lxGetTimeSinceEvent(10, GameEvent.SHOT_FACT)) .. ' half ' .. tostring(info) .. ' ball ' .. p(lxGetBallPos(BallId.BALL0))\n"
-       b"    for n = 9, 11 do at = at .. ' p' .. n .. ' ' .. p(lxGetPlayerPos(n)) end\n"
+       b"    for _, n in ipairs({1, 18}) do at = at .. ' p' .. n .. ' ' .. p(lxGetPlayerPos(n)) end\n"
+       b"    for n = 0, 4 do pcall(function() at = at .. ' prop' .. n .. ' ' .. p(lxGetPropPos(n)) end) end\n"
        b"  end)\n"
        b"  pcall(error, 'say ' .. tostring(val) .. at, 0)\n"
+       b"end\n"
+       b"local shoot = lxPlayerStep_Shot\n"
+       b"function lxPlayerStep_Shot(...)\n"
+       b"  if lxGetGameTicks() % 10 == 0 then printa('SHOOTING') end\n"
+       b"  return shoot(...)\n"
+       b"end\n")
+# Also with it set: who ends an attempt, the script or the engine. (Added to the base.)
+WHY = (b"\nlocal asked, triggered, told = JuegoShouldReset, JuegoOnResetTriggered, false\n"
+       b"local function ages()\n"
+       b"  return ' shot18 ' .. tostring(lxGetTimeSinceEvent(18, GameEvent.SHOT_FACT)) .. ' touch1 ' .. tostring(lxGetTimeSinceEvent(1, GameEvent.BALLTOUCH))\n"
+       b"    .. ' save ' .. tostring(m_lastSaveEval and m_lastSaveEval.playerId) .. '/' .. tostring(m_lastSaveEval and m_lastSaveEval.successful)\n"
+       b"end\n"
+       b"function JuegoShouldReset(...)\n"
+       b"  local answer = asked(...)\n"
+       b"  if answer and not told then told = true pcall(function() printa('SCRIPT ASKS RESET' .. ages()) end) end\n"
+       b"  if not answer then told = false end\n"
+       b"  return answer\n"
+       b"end\n"
+       b"function JuegoOnResetTriggered(...)\n"
+       b"  pcall(function() printa('RESET TRIGGERED, script asked ' .. tostring(_juegoState.mShouldReset) .. ages()) end)\n"
+       b"  return triggered(...)\n"
        b"end\n")
 # A backslash 5.1 ignored and 5.3 rejects.
 ESCAPE = re.compile(rb'(?<!\\)((?:\\\\)*)\\(?![abfnrtvxzu0-9\\"\'\r\n])')
@@ -54,8 +76,9 @@ def combine(data: bytes, key: bytes) -> bytes:
 def finish(data: bytes) -> bytes:
     """A drill file (plain XML) that gets to its end: 13.0 resets after a goal well
     within the four seconds the tutorials celebrate before declaring the win, and
-    the reset abandons the celebration."""
-    data = data.replace(b"(wait_ticks 250)", b"(wait_ticks 2)")
+    the reset abandons the celebration (240 ticks dribbling, 250 shooting, 300
+    passing)."""
+    data = re.sub(rb"\(wait_ticks [23]\d\d\)", b"(wait_ticks 2)", data)
     # Count attempts only: with a time limit too, 13.0 shows the time and leaves the
     # attempts empty (the released drill showed attempts). Nor reset on "no time".
     data = data.replace(b'mTimeLimitCheck="1"', b'mTimeLimitCheck="0"')
@@ -71,6 +94,8 @@ def repair(name: str, data: bytes, library: bytes) -> bytes:
     fixed = ESCAPE.sub(rb"\1", source)
     if name.endswith("SG_SKILLGAME_BASE"):
         fixed = SHIM + fixed
+        if os.environ.get("FM19_DRILL_LOG"):
+            fixed += WHY
     if name.endswith("SG_LIBRARY"):
         fixed += FORGET
     if name.endswith("SG_UTIL") and os.environ.get("FM19_DRILL_LOG"):

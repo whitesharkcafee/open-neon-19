@@ -3,8 +3,9 @@
 
 Every request is logged to server/logs/requests.jsonl. The backend call
 game/batch is decoded (see rpc.py). Each entry is answered, in this order of
-preference, with the bytes of server/responses/<path with / replaced by _>.bin,
-a generated message (HANDLERS, fed from server/data/), or an empty message. Other
+preference, by what the game's logic makes of it (routes.py: the overriding routes),
+the bytes of server/responses/<path with / replaced by _>.bin, a generated message
+(routes.py: the fallbacks, fed from server/data/), or an empty message. Other
 routes are answered from server/responses/<route>.json, or with {}. Response
 files are re-read on every request, so they can be edited live.
 
@@ -15,6 +16,7 @@ import argparse
 import base64
 import gzip
 import json
+import os
 import re
 import sys
 import threading
@@ -23,13 +25,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+import routes
 import rpc
-import campaigns
-import matches
-import notifications
-import seasons
 import squad
-import users
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import make_manifest  # noqa: E402
@@ -58,9 +56,17 @@ def settings(game: int) -> bytes:
 
 
 def launch_settings(game: int) -> bytes:
-    """Asked for once per launch: hand each launch a newly published manifest."""
+    """Asked for once per launch.
+
+    Game 13 keeps the manifest it was last given, so the client's content cache
+    (see manifest_cache_keepalive) survives and a relaunch downloads nothing.
+    Game 12 fails with "resource download error" on a manifest it has cached,
+    so it is handed a newly published one each launch; FM19_REPUBLISH=1 does
+    that for every game.
+    """
     with publishing:
-        make_manifest.republish(game)
+        if game == 12 or os.environ.get("FM19_REPUBLISH"):
+            make_manifest.republish(game)
         return settings(game)
 
 
@@ -69,13 +75,9 @@ in_menu = set()
 MUSIC = HERE.parent / "music" / "menu.mp3"      # your own copy; not distributed
 
 
-def original_content() -> bool:
-    return (squad.MIRROR / "fm19.sqlite").is_file()
-
-
 def create_session(game: int) -> bytes:
     # With the original content a client plays its own music.
-    if not original_content():
+    if not squad.available():
         in_menu.add(game)
     return rpc.session("fm19-session")
 
@@ -93,39 +95,22 @@ def music(route: str, query: dict):
     return None
 
 
-def user_roster(game: int) -> bytes:
-    # Only with the original data mirrored: the squad comes from its players.
-    if original_content():
-        return squad.roster_lineup()
-    return b""
+# What only this module can answer (see routes.py for the rest).
+@routes.fallback(r"system/settings")
+def settings_reply(call):
+    # Batch 0 opens a launch: publish then, and answer any later request for the
+    # settings with the same manifest.
+    return launch_settings(call.game) if call.batch_id == 0 else settings(call.game)
 
 
-def user_load(game: int) -> bytes:
-    return users.load()
+@routes.fallback(r"system/settings/authenticated")
+def authenticated_settings_reply(call):
+    return settings(call.game)
 
 
-def user_tutorial(game: int) -> bytes:
-    return users.tutorial()
-
-
-def unlock_keys(game: int) -> bytes:
-    return users.unlock_keys()
-
-
-def campaign_list(game: int) -> bytes:
-    return campaigns.listing() if original_content() else b""
-
-
-def server_time(game: int) -> bytes:
-    """com.playfish.kiwi.model.data.Variant: the time in milliseconds, as longValue
-    (7, zigzag) and ulongValue (8)."""
-    now = int(time.time() * 1000)
-    return rpc.integer(7, now << 1) + rpc.integer(8, now)
-
-
-HANDLERS = {"system/getServerTime": server_time, "campaign/get": campaign_list, "unlockkey/getallkeys": unlock_keys, "user/load": user_load, "tutorial/get": user_tutorial, "user/roster": user_roster, "system/settings": settings, "system/settings/authenticated": settings,
-            "system/session/create": create_session,
-            "telemetry/logNonSessionEvent": lambda game: b""}      # nothing to answer
+@routes.fallback(r"system/session/create")
+def session_reply(call):
+    return create_session(call.game)
 
 
 def route_of(path: str) -> str:
@@ -145,33 +130,8 @@ def batch_reply(body: bytes, status: int, game: int):
     batch_id, batches = rpc.parse_request(body)
     replies, summary = [], []
     for b in batches:
-        payload = canned(b["path"], ".bin")
         route = b["path"].removeprefix("game/")
-        if route == "user/name/set":
-            payload = users.set_name(b["payload"])
-        if swapped := re.fullmatch(r"team/swapLineupSlots/(\d+)/(\d+)/\d+", route):
-            if original_content():
-                payload = squad.swap(int(swapped[1]), int(swapped[2]))
-        if chapter := re.fullmatch(r"campaign/(\w+)/chapter/get", route):
-            if original_content():
-                payload = campaigns.chapters(chapter[1])
-        if mega := re.fullmatch(r"campaign/(\d+)/chapter/(\d+)/getMega", route):
-            if original_content():
-                payload = campaigns.stanzas(int(mega[1]), int(mega[2]))
-        if started := matches.START.fullmatch(route):
-            if original_content():
-                payload = matches.start(started)
-        if re.fullmatch(r"notification/unread/\d+", route) and original_content():
-            payload = notifications.unread()
-        if route == "season" and original_content():
-            payload = seasons.listing()
-        if matches.UPDATE.fullmatch(route) and original_content():
-            payload = matches.update(b["payload"])
-        if payload is None and route in HANDLERS:
-            # Batch 0 opens a launch: publish then, and answer any later request
-            # for the settings with the same manifest.
-            launch = batch_id == 0 and route == "system/settings"
-            payload = (launch_settings if launch else HANDLERS[route])(game)
+        payload = routes.answer(game, batch_id, route, b["payload"], canned(b["path"], ".bin"))
         replies.append((status, payload or b""))
         summary.append({"path": b["path"], "payload_hex": b["payload"].hex(),
                         "obfuscated": b["obfuscated"], "known": payload is not None})

@@ -18,7 +18,7 @@ BALANCES = {"COIN": "coins", "CASH": "cash", "CASHGEM": None, "STAMINA": "stamin
 
 def ids() -> dict:
     """{currency name: id} from the original configuration, if mirrored."""
-    if not (squad.MIRROR / "fm19.sqlite").is_file():
+    if not squad.available():
         return {}
     text = squad.mirrored("xml_GENERIC_CURRENCY_CONFIG").read_text(errors="replace")
     found = {}

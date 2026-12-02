@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+"""An editor for the events and their maps (content/events.json), in the web browser.
+
+    tools/event_editor.py [--port 8020]      then open http://127.0.0.1:8020
+
+Pick an event and a chapter (its map), drag the nodes on the map, change what each
+one plays and pays, add or remove nodes, chapters and events. The form of a node is
+made from what its kind asks for (server/nodes/), so a new kind needs nothing here.
+Save writes content/events.json, which the running server reads at once.
+Publish rebuilds the files the game downloads (listed rewards, energy, texts,
+card pictures); restart the game afterwards. "Reset progress" makes a node
+unwon again on the local account, to try its reward a second time.
+
+It listens on this computer only.
+"""
+import argparse
+import dataclasses
+import json
+import re
+import sqlite3
+import subprocess
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "server"))
+sys.path.insert(0, str(ROOT / "tools"))
+import events  # noqa: E402
+import nodes  # noqa: E402
+import original  # noqa: E402
+import packs  # noqa: E402
+import rpc  # noqa: E402
+import users  # noqa: E402
+
+PAGE = Path(__file__).with_name("event_editor.html")
+PUBLISHED = ROOT / "server" / "content" / "13" / "res"
+
+
+def original_file(name: str) -> Path:
+    return original.FILES / original.entries()[name][0]
+
+
+def players() -> list:
+    """[(card id, name, rating)] of every card, from the original databases."""
+    names = {}
+    db = sqlite3.connect(f"file:{PUBLISHED / 'db_PLAYER_BASE'}?mode=ro", uri=True)
+    for ident, data in db.execute("SELECT id, data FROM players"):
+        fields = dict(rpc.decode(data)[0])
+        # 4 and 5 are the names a card shows; 2 and 3 first and last name.
+        shown = fields.get(4) or b" ".join(v for v in (fields.get(2), fields.get(3)) if isinstance(v, bytes))
+        names[ident] = shown.decode("utf-8", "replace") if isinstance(shown, bytes) else ""
+    cards = [(card, names.get(card % 1000000, "?"), ovr)
+             for card, ovr in db.execute("SELECT id, ovr FROM playerCards ORDER BY ovr DESC, id")]
+    db.close()
+    return cards
+
+
+def texts() -> dict:
+    """The game's English texts, without their colour tags."""
+    db = sqlite3.connect(f"file:{PUBLISHED / 'db_EN_US'}?mode=ro", uri=True)
+    found = {key: re.sub(r"<[^>]*>", "", value) for key, value in db.execute("SELECT id, data FROM db_EN_US")}
+    db.close()
+    return found
+
+
+def goals() -> list:
+    """Every objective the original data has for a node to use. A season (liveevents
+    row: 3 title, 7 weeks of {2 challenge: {2 scenario, 10 opponent team}}) holds
+    challenges, each playing a scenario (scenarios row: 2 objective), the goal shown."""
+    words = texts()
+
+    def said(key):
+        key = key.decode() if isinstance(key, bytes) else ""
+        return words.get(key) or key
+
+    db = sqlite3.connect(f"file:{original_file('proto_SEASONS')}?mode=ro", uri=True)
+    objectives = {ident: dict(rpc.decode(data)[0]).get(2)
+                  for ident, data in db.execute("SELECT id, data FROM scenarios")}
+    found, seen = [], set()
+    for season, data in db.execute("SELECT id, data FROM liveevents"):
+        fields = rpc.decode(data)[0]
+        for week in (value for n, value in fields if n == 7):
+            for challenge in (dict(v) for k, v in week if k == 2):
+                scenario = challenge.get(2)
+                if season <= 0 or not isinstance(scenario, int) or (season, scenario) in seen:
+                    continue
+                seen.add((season, scenario))
+                key = objectives.get(scenario)
+                title = dict(fields).get(3)
+                # The drills an objective was written for, going by its keys' names.
+                names = f"{key} {title}".lower()
+                drills = [f"tutorial_{d}ing" for d in ("shoot", "pass", "dribbl", "defend") if d in names]
+                found.append({"season": season, "scenario": scenario, "goal": said(key), "title": said(title),
+                              "opponent": challenge.get(10), "drills": drills})
+    db.close()
+    return sorted(found, key=lambda g: (g["season"] != 9000, g["title"], g["season"]))
+
+
+def kinds() -> list:
+    """The kinds of node, with the settings each asks for."""
+    return [{"name": k.name, "label": k.label, "icon": k.icon, "titled": k.titled,
+             "fields": [dataclasses.asdict(f) for f in k.fields]} for k in nodes.KINDS.values()]
+
+
+def choices() -> dict:
+    """What the page offers: the kinds of node, the drills, the objectives they can have, and so on."""
+    drills = sorted(name.removeprefix("v1_skillgames_").lower() for name in original.entries()
+                    if re.fullmatch(r"v1_skillgames_TUTORIAL_[A-Z0-9_]+", name))
+    return {"kinds": kinds(), "drills": drills, "goals": goals(), "icons": events.ICONS,
+            "packs": list(packs.PACKS), "tile": events.TILE}
+
+
+def publish() -> str:
+    """Card pictures for the cards on the maps, then the files the game downloads."""
+    log = []
+    kept = ROOT / "work" / "portraits"          # card ids end in the player's number
+    cards = sorted({str(card) for p in events.placements() for card in p.kind.cards(p.node)
+                    if not any(kept.glob(f"players_19_p{card % 1000000}*"))})
+    commands = [[sys.executable, ROOT / "tools" / "gather_content.py", "--game", "13"]]
+    if cards and (ROOT / "work" / "venv" / "bin" / "python").is_file():
+        commands.insert(0, [ROOT / "work" / "venv" / "bin" / "python", ROOT / "tools" / "fetch_portraits.py", *cards])
+    for command in commands:
+        done = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=600)
+        log.append((done.stdout + done.stderr).strip()[-1500:])
+        if done.returncode and "gather_content" in str(command[1]):
+            raise RuntimeError("\n".join(log))
+    return "\n".join(log)
+
+
+def reset(ident: int):
+    """Make a node unwon again, and take back what it gave."""
+    if placed := events.find(ident):
+        placed.kind.reset(placed.node)
+    users.forget(ident)
+
+
+class Editor(BaseHTTPRequestHandler):
+    cache = {}
+
+    def send(self, body, kind="application/json", status=200):
+        if not isinstance(body, bytes):
+            body = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def local(self) -> bool:
+        """Refuse other web pages: only this computer's name, and our own origin."""
+        port = self.server.server_address[1]
+        hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        origin = self.headers.get("Origin")
+        return self.headers.get("Host") in hosts and (origin is None or urlsplit(origin).netloc in hosts)
+
+    def cached(self, name, make):
+        if name not in self.cache:
+            self.cache[name] = make()
+        return self.cache[name]
+
+    def do_GET(self):
+        if not self.local():
+            return self.send({"error": "local use only"}, status=403)
+        url = urlsplit(self.path)
+        if url.path == "/":
+            return self.send(PAGE.read_bytes(), "text/html; charset=utf-8")
+        if url.path == "/state":
+            return self.send({"doc": events.load(), "won": sorted(users.won()), **self.cached("choices", choices)})
+        if url.path == "/players":
+            query = parse_qs(url.query)
+            wanted = query.get("q", [""])[0].strip().casefold()
+            cards = self.cached("players", players)
+            if wanted.isdigit():
+                found = [c for c in cards if str(c[0]) == wanted]
+            else:
+                found = [c for c in cards if wanted and wanted in c[1].casefold()]
+            return self.send(found[:60])
+        if tile := re.fullmatch(r"/map/(\w+?)(\d+)", url.path):      # a map's name, then the tile's number
+            image = PUBLISHED / (tile[1] + tile[2])
+            if image.is_file():
+                return self.send(image.read_bytes(), "image/png")
+        self.send({"error": "not found"}, status=404)
+
+    def do_POST(self):
+        if not self.local() or self.headers.get("Content-Type") != "application/json":
+            return self.send({"error": "local use only"}, status=403)
+        try:
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+            if self.path == "/save":
+                try:
+                    events.save(body["doc"])
+                except ValueError as wrong:
+                    return self.send({"error": str(wrong)}, status=400)
+                return self.send({"message": "Saved."})
+            if self.path == "/publish":
+                return self.send({"message": publish() + "\nPublished. Fully close and reopen the game."})
+            if self.path == "/reset":
+                reset(int(body["id"]))
+                return self.send({"message": f"Node {int(body['id'])} is unwon again."})
+        except Exception as error:      # shown in the page
+            return self.send({"error": str(error)}, status=500)
+        self.send({"error": "not found"}, status=404)
+
+    def log_message(self, *args):
+        pass
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=8020)
+    port = parser.parse_args().port
+    print(f"Event editor: http://127.0.0.1:{port}  (Ctrl+C to stop)", flush=True)
+    ThreadingHTTPServer(("127.0.0.1", port), Editor).serve_forever()
+
+
+if __name__ == "__main__":
+    main()

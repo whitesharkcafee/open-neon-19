@@ -48,6 +48,9 @@ def database():
                        "position INTEGER NOT NULL, PRIMARY KEY (user, card))")
             db.execute("CREATE TABLE IF NOT EXISTS stanzas (user INTEGER NOT NULL, stanza INTEGER NOT NULL, "
                        "PRIMARY KEY (user, stanza))")      # campaign nodes the manager has won
+            # Player cards rewards have added to the starting squad.
+            db.execute("CREATE TABLE IF NOT EXISTS cards (user INTEGER NOT NULL, definition INTEGER NOT NULL, "
+                       "PRIMARY KEY (user, definition))")
             # When the energy of a manager short of the cap last began to refill.
             db.execute("CREATE TABLE IF NOT EXISTS refills (user INTEGER PRIMARY KEY, since INTEGER NOT NULL)")
             db.execute(f"INSERT OR IGNORE INTO users (id, created, {', '.join(NEW)}) "
@@ -88,6 +91,29 @@ def won() -> set:
 def complete(stanza: int):
     with database() as db:
         db.execute("INSERT OR IGNORE INTO stanzas (user, stanza) VALUES (?, ?)", (ACCOUNT, stanza))
+
+
+def forget(stanza: int):
+    """Make a node unwon again."""
+    with database() as db:
+        db.execute("DELETE FROM stanzas WHERE user = ? AND stanza = ?", (ACCOUNT, stanza))
+
+
+def cards() -> list:
+    """The definitions of the cards won, oldest first."""
+    with database() as db:
+        rows = db.execute("SELECT definition FROM cards WHERE user = ? ORDER BY rowid", (ACCOUNT,)).fetchall()
+    return [row["definition"] for row in rows]
+
+
+def grant(definition: int):
+    with database() as db:
+        db.execute("INSERT OR IGNORE INTO cards (user, definition) VALUES (?, ?)", (ACCOUNT, definition))
+
+
+def revoke(definition: int):
+    with database() as db:
+        db.execute("DELETE FROM cards WHERE user = ? AND definition = ?", (ACCOUNT, definition))
 
 
 def refill(db) -> int:

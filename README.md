@@ -133,9 +133,59 @@ Manifest (`server/content/manifest-<crc>.db`, plain SQLite):
 * Settings `pf_manifest_url_db`, `manifest_crc` (CRC32 as a **signed** number)
   and `manifest_paths` (download base) must be set.
 * The file name must change with the content, or the client keeps its copy.
-* A client that finds the same manifest it cached last launch fails with
-  "resource download error", so the server publishes a fresh one every time
-  `system/settings` is asked for.
+* Game 12 fails with "resource download error" when it finds the manifest it
+  cached last launch, so the server publishes a fresh one every time
+  `system/settings` is asked for (`FM19_REPUBLISH=1` does this for 13 as well).
+* Game 13 is kept on one manifest, and `manifest_cache_keepalive` (365d, in
+  `server/data/settings.json`) stops it discarding its content cache
+  (`files/cache`), so a relaunch downloads nothing and My Team no longer flashes
+  oversized cards while portraits load. After the manifest changes (an editor
+  publish) the first launch reuses the cache but must stay open 20+ seconds for
+  the client to write its index; an empty cache downloads everything once.
+* `tools/build_apk.py` raises the manifest's `android.max_aspect` from 2.1 to 3.0,
+  without which Android letterboxes the game on screens wider than 2.1:1.
+
+## Events, their maps and the editor
+
+`content/events.json` holds the events the menu opens (so far Kick-Off): each has
+chapters (a map picture, its size in 256 pixel tiles, a line colour) and each
+chapter has nodes in the order they open. A node is a place on the map: where it
+stands, its kind (`type`) and what that kind asks for. Ids (of events, chapters and
+nodes) are used once in the whole file and stay with what they name for good,
+since progress is saved under a node's id. The head of `server/events.py` describes
+every field. Edit the file by hand or in the browser:
+
+```sh
+tools/event_editor.py      # http://127.0.0.1:8020
+```
+
+The editor picks an event and a chapter, and edits nodes, chapters and events. The
+server follows a saved file at once. Rewards listed on a node's panel, energy costs,
+texts and card pictures are files the game downloads: "Save & publish" (or
+`tools/gather_content.py --game 13`) rebuilds them, and the game picks them up
+when restarted. Only the shooting drill has been played through so far.
+
+How it fits together:
+
+| Part | Holds |
+|---|---|
+| `server/events.py` | the file: loading, lookups (`find`, `locate`, `placements`), checks, saving |
+| `server/nodes/` | one class per kind of node (`drill`, `player`, `locked`): its settings, stanza fields, rewards, what starting or claiming it does |
+| `server/campaigns.py` | the wire format of campaigns, chapters and maps, for any event |
+| `server/matches.py` | what every match has (`Play`); a kind adds what is its own |
+| `server/packs.py` | the card packs rewards come in |
+| `server/routes.py` | which function answers which call of `game/batch` |
+
+To add a kind of node (a penalty shootout, a match, a pack to open), write a class
+like `server/nodes/player.py`, give it `fields` and the methods it needs, and import
+it in `server/nodes/__init__.py`. The editor builds its form from `fields`, the
+checks of the file apply to it, and nothing else needs to know it. To add an event,
+add it in the editor (or the file): a new map needs its picture tiles in
+`content/art.json`, and a different reward pack a row in `server/packs.py`. The main
+menu's centre tile opens the event marked `featured`; the others are served to the
+client but have no tile of their own yet.
+
+Tests (no game files needed): `python3 -m unittest discover tests`.
 
 ## What the build changes in the APK
 
