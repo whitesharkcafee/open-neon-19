@@ -1,6 +1,16 @@
 ![the logo](https://i.postimg.cc/L6wyvxxv/openneon.png)
+<div align="center">
+  
+![Static Badge](https://img.shields.io/badge/platform-android-blue?style=for-the-badge) ![Static Badge](https://img.shields.io/badge/discord-join_community-blue?style=for-the-badge&logo=discord&link=https%3A%2F%2Fdiscord.gg%2F4bewdEPCf)
+
+</div>
+<div align="center">
+  
 # OPEN NEON
-A community-driven revival project for FIFA MOBILE 19, the first season on Impact Engine.
+A **community-driven** revival project for **FIFA MOBILE 19**, the first season on **Impact Engine**.
+
+</div>
+
 # DISCLAIMER
 This project is not affiliated with or endorsed by EA Sports, Fédération Internationale de Football Association, Fédération Internationale des Associations de Footballeurs Professionnels or other federations that gave permission to EA Sports to use their branding. This project aims to recreate the game coordinator for FIFA Mobile 19, not to recompile/decompile the engine itself. This project also does not include the APKs, Engine code (only Ghidra code for AI to better understand the engine), assets from EA's CDNs and other stuff - you have to get it all yourself.
 # FEATURES
