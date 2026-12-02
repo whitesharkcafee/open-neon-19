@@ -52,7 +52,7 @@ unless noted here.
   `tools/gather_content.py --game 12` or `13` (the default). Files that differ
   between versions go in `content/12/` and `content/13/`. `FM19_GAME=12
   tools/run.sh` launches a 12.4.02 build made on `main`.
-* Build: `python3 tools/build_apk.py`, then install
+* Build: `python3 tools/build_apk.py` (loads the engine's data, which matches need; `--skip-engine-load` leaves it out), then install
   `work/fm19-private-64.apk`. `tools/run.sh 75 --install` does it for Waydroid.
   `--trace` logs resource lookups.
 * State (2026-11-26), on an arm64 phone (Android 16): 19's art on the loading
@@ -195,8 +195,8 @@ Tests (no game files needed): `python3 -m unittest discover tests`.
 | `libFIFAMobileNeon.so` | RPC response checksum verifier returns true |
 | `libFIFAMobileNeon.so` | RPC obfuscation flag is forced off |
 | `libFIFAMobileNeon.so` | `sqlite3_key` does nothing, so databases are plain SQLite |
-| `libFIFAMobileNeon.so` | unless `--load-engine`: the engine data loader returns at once |
-| `libFIFAMobileNeon.so` | unless `--load-engine`: startup is told the engine's startup assets are ready |
+| `libFIFAMobileNeon.so` | with `--skip-engine-load`: the engine data loader returns at once |
+| `libFIFAMobileNeon.so` | with `--skip-engine-load`: startup is told the engine's startup assets are ready |
 | `classes.dex` | Nimble director URLs point to the server |
 | `libcrashlytics.so` (13.0.03 branch) | the native crash reporter does not start |
 | engine (13.0.03 branch) | EA's crash handler no longer replaces a thread's signal stack |
