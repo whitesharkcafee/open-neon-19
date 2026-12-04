@@ -14,13 +14,18 @@ import time
 from typing import NamedTuple
 
 import campaigns
+import club
 import events
+import market
 import matches
+import news
 import notifications
 import packs
 import rpc
 import seasons
 import squad
+import store
+import training
 import users
 
 
@@ -102,6 +107,29 @@ def telemetry(call):
     return b""      # nothing to answer
 
 
+# --- the club's looks and the preferences -------------------------------------------
+
+@fallback(r"user/inventory")
+def inventory(call):
+    return club.inventory()
+
+
+@override(r"user/(team)/set\?teamId=(\d+)", content=False)
+@override(r"user/(logo|uniform)/set/(\d+)", content=False)
+def choose(call):
+    return club.choose(call.match[1], int(call.match[2]))
+
+
+@fallback(r"user/settings")
+def preferences(call):
+    return club.preferences()
+
+
+@override(r"user/settings/set", content=False)
+def set_preferences(call):
+    return club.set_preferences(call.payload)
+
+
 # --- the squad --------------------------------------------------------------------
 
 @fallback(r"user/roster", content=True)
@@ -119,6 +147,16 @@ def replace(call):
     return squad.replace(int(call.match[1]), int(call.match[2]))
 
 
+@override(r"team/lineup/\d+/applyBestLineup")
+def apply_best(call):
+    return squad.apply_best()
+
+
+@override(r"team/refreshBestLineups/\d+")
+def refresh_best(call):
+    return squad.refreshed()
+
+
 @override(r"card/open/(\d+)")
 def open_card(call):
     return squad.opened(int(call.match[1]))
@@ -126,7 +164,29 @@ def open_card(call):
 
 @override(r"card/pack/open2/(\d+)")
 def open_pack(call):
-    return packs.opened(int(call.match[1])) if packs.by_id(int(call.match[1])) else None
+    return packs.opened(int(call.match[1])) if packs.known(int(call.match[1])) else None
+
+
+@override(r"player_leveling/train/(\d+)(?:/.*)?")
+def train_card(call):
+    return training.train(int(call.match[1]), call.payload)
+
+
+# --- the store --------------------------------------------------------------------
+
+@override(r"store/get_config_by_type/\w+")
+def store_listing(call):
+    return store.listing()
+
+
+@override(r"store/get_config_custom_items")
+def store_custom_items(call):
+    return store.custom_items()
+
+
+@override(r"store/buy(_with_wildcard)?/(\d+)(/.*)?")
+def store_buy(call):
+    return store.buy(int(call.match[2]), 1 if call.match[1] else 0)
 
 
 # --- the maps ---------------------------------------------------------------------
@@ -138,6 +198,7 @@ def campaign_list(call):
 
 @override(r"campaign/(\w+)/chapter/get")
 def chapters(call):
+    notifications.level_up(later=True)  # XP from before levels were given
     notifications.release()
     return campaigns.chapters(call.match[1])
 
@@ -172,7 +233,64 @@ def update_match(call):
 
 @override(r"notification/unread/\d+")
 def notifications_unread(call):
+    market.deliver()
+    news.deliver()
     return notifications.unread()
+
+
+@fallback(r"notification/mark/read/(\d+)", content=True)
+def notification_read(call):
+    market.collect(int(call.match[1]))
+    return b""
+
+
+# --- the transfer market ----------------------------------------------------------
+
+@fallback(r"user/login")
+def login(call):
+    market.relaunched()
+    news.relaunched()
+    return b""
+
+
+@override(r"auction/search")
+def auction_search(call):
+    return market.search(call.payload)
+
+
+@override(r"auction/get/mybids")
+def auction_bids(call):
+    return market.my_bids(call.payload)
+
+
+@override(r"auction/get/mylistings")
+def auction_listings(call):
+    return market.my_listings(call.payload)
+
+
+@override(r"auction/get/my(?:bid|listing)details")
+def auction_details(call):
+    return market.details(call.payload)
+
+
+@override(r"auction/get/suggestedPrice")
+def auction_price(call):
+    return market.suggested(call.payload)
+
+
+@override(r"auction/bid")
+def auction_bid(call):
+    return market.bid(call.payload)
+
+
+@override(r"auction/buy")
+def auction_buy(call):
+    return market.buy(call.payload)
+
+
+@override(r"auction/sell")
+def auction_sell(call):
+    return market.sell(call.payload)
 
 
 @override(r"season")

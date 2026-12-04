@@ -1,0 +1,9 @@
+{
+ "listings": 160,
+ "cards": {"min_rating": 45, "variety": 200},
+ "price": {"at_50": 300, "growth": 1.17},
+ "durations": [60, 180, 360],
+ "traders": ["TopCorner", "kickoff_king", "NordSturm", "LaPulga07", "tikitaka_tom", "ElCapitano", "bergkamp10",
+             "SambaStyle", "route_one", "CalcioMio", "GegenPress", "lowblock_lee", "ZizouForever", "TheEngine8",
+             "panenka_pro", "OranjeLion", "catenaccio", "FalseNine", "last_minute_ll", "regista21"]
+}

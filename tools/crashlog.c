@@ -604,15 +604,109 @@ static int scene_camera(int count, struct kept *kept) {
     return 1;
 }
 
+// Every draw of one frame in a while (frames 600, 1800, ...), to see what a scene is made of.
+// The engine code that makes each kind of draw: the first time an index count is
+// drawn into a scene buffer, the chain of return addresses (library + offset).
+static void callers(int count) {
+    if (!STATE->bound || count < 300 || STATE->frames < 300) return;
+    const uint64_t *word = (const uint64_t *)__builtin_frame_address(0);
+    uint64_t chain[3] = {0, 0, 0};
+    for (int w = 0, found = 0; w < 1024 && found < 3; w++) {
+        uint64_t address = word[w];
+        if ((address & 3) || !in_engine(address - 4)) continue;
+        uint32_t before = *(const uint32_t *)(address - 4);
+        if ((before & 0xFC000000) != 0x94000000 && (before & 0xFFFFFC1F) != 0xD63F0000) continue;
+        chain[found++] = address;
+    }
+    unsigned key = (unsigned)(chain[1] ^ chain[2] * 31) | 1;       // the callers, not the first return
+    for (int i = 560; i < 600; i++) {
+        if (gl_stats[i] == key) return;
+        if (gl_stats[i]) continue;
+        gl_stats[i] = key;
+        LOG("draw %d indices (buffer %u) comes from:", count, STATE->bound);
+        for (int k = 0; k < 3; k++) if (chain[k]) describe("draw caller", chain[k]);
+        return;
+    }
+}
+
+static void list_draw(int count) {
+    callers(count);
+    if (STATE->frames % 1200 != 600 || !STATE->bound) return;
+    void (*integers)(unsigned, int *) = (void (*)(unsigned, int *))eglGetProcAddress("glGetIntegerv");
+    int program = 0, texture = 0;
+    integers(0x8B8D, &program);
+    integers(0x8069, &texture);
+    LOG("draw: buffer %u program %d texture %d indices %d", STATE->bound, program, texture, count);
+}
+
+// A draw the driver refuses (an unset sampler of another type on the same unit, a
+// missing buffer ...) shows nothing, and the engine never looks: say which, once.
+static void draw_failed(unsigned code, int count) {
+    int program = 0;
+    void (*integers)(unsigned, int *) = (void (*)(unsigned, int *))eglGetProcAddress("glGetIntegerv");
+    integers(0x8B8D, &program);
+    unsigned key = (unsigned)program * 65536 + (unsigned)count % 65536;
+    for (int i = 520; i < 560; i++) {
+        if (gl_stats[i] == key) return;
+        if (gl_stats[i]) continue;
+        gl_stats[i] = key;
+        LOG("draw refused: error %#x program %d, %d indices, buffer %u", code, program, count, STATE->bound);
+        return;
+    }
+}
+
 void watch_glDrawElements(unsigned mode, int count, unsigned type, const void *indices) {
     struct kept kept;
-    check_camera(count);
+#ifdef FM19_DRAW_LOG        // asks the driver about every draw: the game crawls
+    list_draw(count);
+    check_camera(count);        // reports only, with several driver queries a draw
+#endif
     int changed = scene_camera(count, &kept);
     drawn(count);
+#ifdef FM19_DRAW_LOG
+    unsigned (*error)(void) = (unsigned (*)(void))eglGetProcAddress("glGetError");
+    while (error()) {}
+#endif
     glDrawElements(mode, count, type, indices);
+#ifdef FM19_DRAW_LOG
+    unsigned failure = error();
+    if (failure) draw_failed(failure, count);
+#endif
     if (!changed) return;
     void (*uniform)(int, int, const float *) = (void (*)(int, int, const float *))eglGetProcAddress("glUniform4fv");
     for (int i = 0; i < 4; i++) uniform(kept.columns[i], 1, kept.values[i]);
+}
+
+// Shaders that fail to compile or programs that fail to link leave their meshes
+// undrawn without a word: say so, with the driver's message.
+void glCompileShader(unsigned shader);
+void glLinkProgram(unsigned program);
+void watch_glCompileShader(unsigned shader) {
+    glCompileShader(shader);
+    void (*get)(unsigned, unsigned, int *) = (void (*)(unsigned, unsigned, int *))eglGetProcAddress("glGetShaderiv");
+    void (*text)(unsigned, int, int *, char *) = (void (*)(unsigned, int, int *, char *))eglGetProcAddress("glGetShaderInfoLog");
+    int ok = 1;
+    get(shader, 0x8B81, &ok);
+    if (ok) return;
+    char log[700];
+    int length = 0;
+    text(shader, 690, &length, log);
+    log[length > 0 ? length : 0] = 0;
+    LOG("shader %u does not compile: %.690s", shader, log);
+}
+
+void watch_glLinkProgram(unsigned program) {
+    glLinkProgram(program);
+    void (*get)(unsigned, unsigned, int *) = (void (*)(unsigned, unsigned, int *))eglGetProcAddress("glGetProgramiv");
+    void (*text)(unsigned, int, int *, char *) = (void (*)(unsigned, int, int *, char *))eglGetProcAddress("glGetProgramInfoLog");
+    int ok = 1;
+    get(program, 0x8B82, &ok);
+    if (ok) return;
+    char log[700];
+    int length = 0;
+    text(program, 690, &length, log);
+    log[length > 0 ? length : 0] = 0;
+    LOG("program %u does not link: %.690s", program, log);
 }
 
 void watch_glDrawArrays(unsigned mode, int first, int count) {
@@ -654,4 +748,62 @@ unsigned watch_eglSwapBuffers(void *display, void *surface) {
     }
     for (unsigned i = 0; i < BUFFERS; i++) STATE->buffers[i].vertices = STATE->buffers[i].draws = 0;
     return eglSwapBuffers(display, surface);
+}
+
+// The parts of a player's meshes the draw list leaves out (no geometry or no
+// material): which mesh, and what the part holds. x22 the part, x28 the mesh.
+extern __attribute__((visibility("hidden"))) const char part_next[];
+__attribute__((used)) static void log_part(const unsigned long *part, unsigned long mesh) {
+    if (gl_stats[899] >= 150) return;
+    gl_stats[899]++;
+    LOG("part left out: mesh %lu part %p: %lx %lx %lx %lx %lx", mesh, part, part[0], part[1], part[2], part[3], part[4]);
+}
+__attribute__((naked)) void part_skipped_hook(void) {
+    __asm__(SAVE "mov x0, x22\n mov x1, x28\n bl log_part\n" RESTORE "b part_next\n");
+}
+
+// Each mesh of each player, once in a while: what decides whether it is drawn.
+__attribute__((used)) static void log_mesh(const unsigned char *data, int parts, const unsigned char *list, unsigned long mesh) {
+    unsigned calls = gl_stats[897]++;
+    if (calls >= 60 && calls % 997) return;
+    LOG("mesh calls %u frame %u, %lu: +0x18 %d +0x1b %d, %d parts, list %p flag %d", calls, STATE->frames, mesh, data[0x18], data[0x1b], parts, list,
+        list ? list[0x10] : -1);
+}
+extern __attribute__((visibility("hidden"))) const char mesh_resume[];
+__attribute__((naked)) void mesh_hook(void) {
+    __asm__(SAVE "mov x0, x8\n mov w1, w23\n mov x2, x22\n mov x3, x28\n bl log_mesh\n" RESTORE
+            "ldrb w9, [x8, #0x1b]\n b mesh_resume\n");
+}
+
+// The name of each mesh of a player's chosen level of detail, as it is sorted into
+// a material (eye, shorts, jersey, face, or none): x22 the player, x25 the mesh, x24 how many.
+__attribute__((used)) static void log_name(const char *name, unsigned long player, unsigned long mesh, unsigned long count,
+                                           const unsigned char *table) {
+    if (gl_stats[896]++ >= 300) return;
+    const unsigned char *entry = table + mesh * 0x28;
+    unsigned info = entry[0x12] | entry[0x13] << 8;
+    LOG("player %lu mesh %lu of %lu: %.40s category %u parts %d", player, mesh, count, name, info >> 8 & 15, (signed char)info);
+}
+extern __attribute__((visibility("hidden"))) const char name_resume[];
+__attribute__((naked)) void name_hook(void) {
+    __asm__(SAVE "mov x1, x22\n mov x2, x25\n mov x3, x24\n mov x4, x29\n bl log_name\n" RESTORE
+            "add x1, x1, #0x323\n b name_resume\n");
+}
+
+// A part going into a draw bucket: its shader, and what its geometry is (x0 the
+// geometry: +0x44 the index count, +0x1a the primitive; x25 the slot holding the material).
+__attribute__((used)) static void log_geometry(const unsigned char *geometry, const unsigned long *slot) {
+    unsigned calls = gl_stats[894]++;
+    if (calls >= 120 && calls % 4001) return;
+    const char *shader = "(none)";
+    if (slot[0]) {
+        const char *(*name)(const void *) = *(const char *(**)(const void *))(*(const char *const *)slot[0] + 0xd0);
+        shader = name((const void *)slot[0]);
+    }
+    LOG("part %u frame %u: %.24s indices %d primitive %d", calls, STATE->frames, shader,
+        geometry ? *(const int *)(geometry + 0x44) : -1, geometry ? geometry[0x1a] : -1);
+}
+extern __attribute__((visibility("hidden"))) const char geometry_resume[];
+__attribute__((naked)) void geometry_hook(void) {
+    __asm__(SAVE "mov x1, x25\n bl log_geometry\n" RESTORE "str x0, [x24, #0x10]\n b geometry_resume\n");
 }

@@ -13,6 +13,7 @@ Unresolved names are listed and left out of the manifest. Everything stays under
 work/content/<game>/ and server/content/<game>/, which git ignores.
 """
 import colorsys
+import io
 import json
 import os
 import re
@@ -26,6 +27,8 @@ import zipfile
 import zlib
 from pathlib import Path
 
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
+
 import build_apk
 import draw_ui
 import drill_scripts
@@ -35,8 +38,14 @@ import lua_patch
 import original
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "server"))
+import club
 import events
+import levels
+import market
+import news
 import packs
+import squad
+import store
 import rpc  # noqa: E402  (the server's protobuf encoding)
 from nodes.base import Card, Currency
 
@@ -55,6 +64,15 @@ STAND_INS = {"team_logos_256x256_L0": "team_logos_256x256_L130000", "mainmenu_MY
              # The small package the engine starts with: the full one holds all it needs,
              # the cutscene scripts among it.
              "v1_fifagen3_COMMON_TINY": "v1_fifagen3_COMMON"}
+
+NEWER_NAMES = (
+    (r"(body_JERSEY_\d+_\d+_\d+_\d+_\d+_\d+)_0_(\w+)", r"\1_\2"),      # a seventh field
+    (r"kit_KITWEAVE_NORMAL_(\w+)", r"kit_KITWEAVE_\1"),
+    (r"kit_KIT_6004_\d+_0_(\w+)", r"kit_KIT_242_0_0_\1"),                # the opposing side's kit
+    (r"shoe_SHOE_\d+_0_TEXTURES_(\w+)", r"shoe_SHOE_0_0_TEXTURES_\1"),
+    (r"charactercmn_CHARACTERCMN_\d+_0_(\w+)", r"charactercmn_CHARACTERCMN_0_\1"),   # the shared skin data
+    (r"ball_BALL_-1_(\w+)", r"ball_BALL_0_\1"),
+)
 
 
 def png(width, height, rgba, border=None):
@@ -139,6 +157,8 @@ def language_database(bootstrap: bytes) -> bytes:
     strings.update(properties((ROOT / "content" / "strings_EN_US.properties").read_bytes()))
     strings.update(properties(bootstrap))
     strings.update(events.strings())        # texts written for an event, a map or a node
+    strings.update(store.strings())         # and for the store
+    strings.update(news.strings())          # and the news
     rows = list(strings.items())
     # FM19_PROBE_TEXT=<strings dump>: every other key-like string displays as
     # itself, to find out which keys a screen asks for.
@@ -202,17 +222,19 @@ def encode(fields) -> bytes:
 
 def hub_config(data: bytes) -> bytes:
     """proto_HUB_CONFIG lists the menu's changing tiles: repeated entries (1) of
-    {1 tile, 2 shown from, 3 until, 4 image, 5 title, 11 campaign a tap opens, ...}. The mirrored dates ran
-    out in January 2020, so the centre tile gets an entry that lasts, with the
-    featured event's picture (for Kick-Off, the one a new manager saw: its title is part
-    of the picture)."""
+    {1 tile, 2 shown from, 3 until, 4 image, 5 title, 9 conditions, 11 campaign a tap
+    opens, ...}. The mirrored dates ran out in January 2020, which leaves a tile
+    empty, so the centre tile and the unlocked store's get entries that last: the
+    featured event's picture (for Kick-Off, the one a new manager saw) and the
+    store's (store_tiles). Both titles are part of the pictures."""
     event = events.featured()
-    kickoff = [(1, b"singlecampaign"), (2, 0), (3, 2**31 - 1), (4, event["tile"].encode()),
-               (5, b""), (8, 0), (11, event["name"].encode())]
+    lasting = {tile: [(1, tile), (2, 0), (3, 2**31 - 1), (4, image), (5, b""), (8, 0), (11, opens)]
+               for tile, image, opens in ((b"singlecampaign", event["tile"].encode(), event["name"].encode()),
+                                          (b"store", b"mainmenu_STORE", b""))}
     entries = rpc.decode(data)[0]
-    if not any(dict(entry).get(1) == b"singlecampaign" for _, entry in entries):
-        raise SystemExit("proto_HUB_CONFIG: no singlecampaign tile")
-    return encode([(n, kickoff if dict(entry).get(1) == b"singlecampaign" else entry) for n, entry in entries])
+    if missing := lasting.keys() - {dict(entry).get(1) for _, entry in entries}:
+        raise SystemExit(f"proto_HUB_CONFIG: no {b', '.join(missing).decode()} tile")
+    return encode([(n, lasting.get(dict(entry).get(1), entry)) for n, entry in entries])
 
 
 # What the map's nodes pay is content/events.json (server/events.py). Each node with a
@@ -233,6 +255,12 @@ def previews() -> dict:
         if rewards := placed.kind.rewards(placed.node):
             found[events.PREVIEWS + placed.id] = [preview_item(r) + [(6, 1), (7, b"GUARANTEED"), (16, 0)]
                                                   for r in rewards]
+    for offer in store.offers():    # what a pack in the store may hold
+        if "proto_PLAYERS" in original.entries():
+            found[offer.id] = [preview_item(Card(card)) + [(6, 0), (7, b""), (16, 0)]
+                               for card in store.pool(offer.record)]
+            found[offer.id] += [preview_item(Currency(name, amount)) + [(6, 1), (7, b"GUARANTEED"), (16, 0)]
+                                for name, amount in offer.amounts.items()]
     return found
 
 
@@ -265,9 +293,32 @@ def rewards_database() -> bytes:
     return path.read_bytes()
 
 
+def logo_config(data: bytes) -> bytes:
+    """xml_USER_LOGOS_CONFIG, naming pictures the released content holds."""
+    return club.logos(data.decode("utf-8", "replace"), original.entries().keys())[0].encode()
+
+
 def used_packs() -> list:
-    """The packs (server/packs.py) the events' rewards come in."""
-    return [packs.get(key) for key in sorted({event["pack"] for event in events.listed()})]
+    """The packs (server/packs.py) the events' rewards come in and the store sells."""
+    keys = {event["pack"] for event in events.listed()}
+    return [packs.get(key) for key in sorted(keys)] + [packs.LEVEL] + [offer.pack for offer in store.offers()]
+
+
+def store_art() -> set:
+    """The crests and flags of the cards the store's packs and the nodes hold."""
+    if "proto_PLAYERS" not in original.entries():
+        return set()
+    cards = {card for offer in store.offers() for card in store.pool(offer.record)} | set(levels.cards())
+    cards |= set(market.pool())
+    cards |= {card for placed in events.placements() for card in placed.kind.cards(placed.node)}
+    db = sqlite3.connect(original.FILES / original.entries()["proto_PLAYERS"][0])
+    names = set()
+    for card, team, nation in db.execute("SELECT id, teamId, nationality FROM playerCards"):
+        if card in cards:
+            names |= {f"team_logos_{size}_L{team}" for size in ("32x32", "64x64", "256x256")}
+            names |= {f"flags_{size}_F_{nation}" for size in ("32x32", "64x64", "128x128")}
+    db.close()
+    return names & original.entries().keys()
 
 
 def cardpacks_database() -> bytes:
@@ -287,17 +338,52 @@ def cardpacks_database() -> bytes:
     return path.read_bytes()
 
 
+# The store's menu tile is the only one without a heading: it is written onto its
+# picture, where and as large as the client writes the other tiles'.
+STORE_TILES = {"mainmenu_STORE": (255, 255, 255), "mainmenu_STOREPANEL_LOCKED": (125, 140, 150)}
+
+
+def store_tiles() -> dict:
+    """{resource name: PNG} of the store tile's pictures with STORE on them, in the
+    font of the APK."""
+    apk = GAMES[12][0]
+    if not apk.is_file() or not STORE_TILES.keys() <= original.entries().keys():
+        return {}
+    with zipfile.ZipFile(apk) as z:
+        font = ImageFont.truetype(io.BytesIO(z.read("assets/Posterama-Bold.ttf")), 23)
+    found = {}
+    for name, colour in STORE_TILES.items():
+        picture = Image.open(original.FILES / original.entries()[name][0]).convert("RGBA")
+        ImageDraw.Draw(picture).text((16, 21), "STORE", font=font, fill=colour, anchor="lm")
+        out = io.BytesIO()
+        picture.save(out, "PNG")
+        found[name] = out.getvalue()
+    return found
+
+
 def start_flows(data: bytes) -> bytes:
-    """What shows as a match starts. The drill showed the squad lists, which the
-    released drills did not: leave the flows of campaign and skill events (only
-    drills run through them so far) a short wait alone. An empty flow never ends,
-    and the controls stay hidden."""
-    out, count = re.subn(rb'(<matchStartOverlayFlow id="[34]"[^>]*>).*?(\s*</matchStartOverlayFlow>)', rb"\1\2",
-                         data, flags=re.S)
-    out = re.sub(rb'(<matchStartOverlayFlow id="[34]"[^>]*>)', rb'\1<Wait duration="1"/>', out)
-    if count != 2:
-        raise SystemExit("match start flows 3 and 4 not found")
+    """What shows as a match starts. The skill games' flow (3) opened on the contest of
+    strength, which drills do without: leave it a short wait. An empty flow never ends,
+    and the controls stay hidden. The campaign's flow (4), its matches', is left with
+    both lineups."""
+    out, count = re.subn(rb'(<matchStartOverlayFlow id="3"[^>]*>).*?(\s*</matchStartOverlayFlow>)',
+                         rb'\1<Wait duration="1"/>\2', data, flags=re.S)
+    if count != 1:
+        raise SystemExit("match start flow 3 not found")
     return out
+
+
+def write_scenario(db, template: int, start):
+    """A match node's own scenario, made from a released one: ScenarioDef {1 id,
+    3 awayScore, 4 homeScore, 5 half, 6 timeRemaining}."""
+    data = db.execute("SELECT data FROM scenarios WHERE id = ?", (template,)).fetchone()[0]
+    changes = {1: start.scenario, 3: start.away_score, 4: start.home_score,
+               5: (b"HALF_FIRST", b"HALF_SECOND")[start.half], 6: start.minutes}
+    fields = rpc.decode(data)[0]
+    record = [(n, changes.get(n, v)) for n, v in fields]
+    record += [(n, v) for n, v in changes.items() if n not in dict(fields)]
+    db.execute("INSERT OR REPLACE INTO scenarios (id, data) VALUES (?, ?)",
+               (start.scenario, encode(sorted(record, key=lambda f: f[0]))))
 
 
 def seasons(source: Path) -> bytes:
@@ -316,6 +402,10 @@ def seasons(source: Path) -> bytes:
         changes = {7: spec.energy}
         if description := events.text_key("node", node, "description"):
             changes[5] = description.encode()
+        if start := spec.start:
+            # ChallengeDef 10 opponentTeam, 11 opponentRating, 15 userPlayingAtHome
+            changes |= {2: start.scenario, 10: start.opponent, 11: start.rating, 15: 1}
+            write_scenario(db, spec.scenario, start)
         found = []
 
         def challenge(fields):
@@ -325,6 +415,7 @@ def seasons(source: Path) -> bytes:
                     value = [(n, prize.get(n, v)) for n, v in value]
                     value += [(n, v) for n, v in prize.items() if n not in dict(value)]
                 out.append((number, changes.get(number, value)))
+            out += [(n, v) for n, v in changes.items() if n not in dict(fields) and n in (11,)]
             found.append(spec.scenario)
             return out
 
@@ -341,12 +432,91 @@ def seasons(source: Path) -> bytes:
 
 
 MATCH_ASSET = re.compile(r"_(ANDROID|IPHONE)$|[^\x20-\x7e]")
-ELITE = 3               # card types: 0 bronze, 1 silver, 2 gold, 3 elite and up
+ELITE = squad.ELITE     # card types: 0 bronze, 1 silver, 2 gold, 3 elite and up
+MASTER = 4              # a master card's type, and its purple background, B4
+MASTER_RATING = squad.MASTER_RATING     # an elite card rated this or better is a master
+ICONS = 112658          # the Icons' team
 
 
 def dynamic_face(kind: int, tags: str) -> bool:
     """Elite and better cards, and event cards (no BASE... tag), use the AS face."""
     return kind >= ELITE or not any(tag.startswith("BASE") for tag in (tags or "").split("|"))
+
+
+def icon_art(team: int, rating: int):
+    """The released game's whole card picture an Icon uses, players_19_p<id>_<this>:
+    ICON1 is the red elite Icon card, ICON2 the purple master one. None for others."""
+    if team != ICONS:
+        return None
+    return "ICON2" if rating >= MASTER_RATING else "ICON1"
+
+
+ICON_FRONT = "CARDFRONT_ICON"
+FRONT_SIZES = {"small": 0.75, "medium": 1, "large": 2}      # the layouts' units, against medium's
+
+
+def icon_fronts() -> dict:
+    """The card layouts an Icon's picture needs. The usual one writes the rating
+    and position in the tier's colour on the background's corner tab; an Icon has
+    no tab, so here they are white and inside the frame."""
+    listed, found = original.entries(), {}
+    for size, scale in FRONT_SIZES.items():
+        if (name := f"{size}_CARDFRONT_DEFAULT") not in listed:
+            continue
+
+        def place(element, scale=scale):
+            at = {"x": 29, "y": 12} if "_ratingLabel" in element[0] else {"y": 41}
+            text = re.sub(r'color="0x\w+"', 'color="0xffffff"', element[0])
+            for key, value in at.items():
+                text = re.sub(rf' {key}="[^"]*"', f' {key}="{value * scale:g}"', text)
+            return text
+
+        layout = (original.FILES / listed[name][0]).read_text()
+        layout = re.sub(r'<element [^\n]*bind-id="_(?:rating|position)Label"[^\n]*/>', place, layout)
+        layout = re.sub(r"(#_positionLabel\.x = )\d+", rf"\g<1>{40 * scale:g}", layout)
+        found[f"{size}_{ICON_FRONT}"] = layout.encode()
+    return found
+
+
+# A card's background by the rating it has now, in the ranges the layouts colour
+# their writing by: bronze, silver, gold, elite, master and the dark blue of 100.
+TIERS = (("#ovr < 60", "B0"), ("#ovr >= 60 && #ovr < 70", "B1"), ("#ovr >= 70 && #ovr < 80", "B2"),
+         ("#ovr >= 80 && #ovr < 90", "B3"), ("#ovr >= 90 && #ovr < 100", "B4"),
+         ("#ovr >= 100 & #ovr < 256", "C5"))
+# The usual layouts, and ours that follow the rating (field 27 of a card).
+TIER_FRONTS = {"CARDFRONT_DEFAULT": "CARDFRONT_TIER", "CARDFRONT_WHITE": "CARDFRONT_TIER",
+               "CARDFRONT_NOCOUNTRY": "CARDFRONT_TIER_NOCOUNTRY"}
+
+
+def tier_fronts() -> dict:
+    """Card layouts whose background follows the rating, as their writing does, so
+    that a trained card changes wherever it is shown. At 100 they write as the
+    released game's white layout does, which is what its dark blue background takes."""
+    listed, found = original.entries(), {}
+    top = re.compile(r'<if expression="%s">.*?</if>' % re.escape(TIERS[-1][0]), re.S)
+    for size in FRONT_SIZES:
+        if (white := f"{size}_CARDFRONT_WHITE") not in listed:
+            continue
+        blocks = top.findall((original.FILES / listed[white][0]).read_text())
+        for source, target in (("CARDFRONT_DEFAULT", "CARDFRONT_TIER"),
+                               ("CARDFRONT_NOCOUNTRY", "CARDFRONT_TIER_NOCOUNTRY")):
+            if (name := f"{size}_{source}") not in listed:
+                continue
+            layout = (original.FILES / listed[name][0]).read_text()
+            white_writing = iter(blocks)
+            if len(top.findall(layout)) == len(blocks):
+                layout = top.sub(lambda _: next(white_writing), layout)
+
+            def backgrounds(element):
+                return "\n".join(f'<if expression="{when}">\n    ' +
+                                 element[0].replace('begin-image="${#bgImage}"', f'image="backgrounds_{art}"') +
+                                 "\n    </if>" for when, art in TIERS)
+
+            layout, count = re.subn(r'<element [^\n]*bind-id="_cardBg"[^\n]*/>', backgrounds, layout)
+            if count != 1:
+                raise SystemExit(f"{name}: no card background to replace")
+            found[f"{size}_{target}"] = layout.encode()
+    return found
 
 
 def player_cards(source: Path, chemistry: Path) -> bytes:
@@ -355,7 +525,15 @@ def player_cards(source: Path, chemistry: Path) -> bytes:
     * A card lists its face (7) and background (8) versions and the game takes
       the first; this 2018 copy lists one per card type in every card, so all
       came out bronze. Elite and better cards, and event cards, use the dynamic
-      face (AS).
+      face (AS), also those that list no face version at all. Elite cards rated
+      MASTER_RATING or better get the master background (B4).
+    * The layouts (field 27) are tier_fronts()'s, which draw the background of the
+      card's rating as it is now, so that training changes it.
+    * An Icon whose card picture is in work/portraits/ uses it as its face. It
+      draws the whole card, so the background behind it is blank (ICON), and
+      its layout (field 27) is icon_fronts()'s.
+    * An elite Icon rated below a master one has a further definition with the
+      master picture, which it is shown as once trained that far (squad.shown).
     * Field 33 names the card's chemistry group (proto_CHEMISTRY_CONFIG). Most
       cards here hold a rating there instead, and the player's details screen
       crashes on a group that does not exist: they get the group most cards of
@@ -364,27 +542,83 @@ def player_cards(source: Path, chemistry: Path) -> bytes:
     shutil.copyfile(source, path)
     db = sqlite3.connect(path)
     groups = {dict(entry).get(1) for _, entry in rpc.decode(chemistry.read_bytes())[0]}
-    rows = db.execute("SELECT id, cardType, tags, position, data FROM playerCards").fetchall()
+    rows = db.execute("SELECT id, cardType, tags, position, data, teamId, ovr FROM playerCards").fetchall()
+    pictures = portraits()
     usual = {}                              # position: {group: cards}
-    for *_, position, data in rows:
+    for _, _, _, position, data, _, _ in rows:
         if (group := dict(rpc.decode(data)[0]).get(33)) in groups:
             counts = usual.setdefault(position, {})
             counts[group] = counts.get(group, 0) + 1
     common = {position: max(counts, key=counts.get) for position, counts in usual.items()}
-    changed = []
-    for card, kind, tags, position, data in rows:
+    def designed(card, kind, tags, data, team, rating) -> bytes:
+        """The card's definition with the design of a card of this rating."""
         face = b"AS" if dynamic_face(kind, tags) else b""
-        background = b"B%d" % kind
+        background = b"B%d" % (MASTER if kind == ELITE and rating >= MASTER_RATING else kind)
+        icon = icon_art(team, rating)
+        if icon and f"players_19_p{card % 1000000}_{icon}" in pictures:
+            face, background = icon.encode(), b"ICON"
         fields = rpc.decode(data)[0]
         group = dict(fields).get(33)
         if group not in groups:
             group = common.get(position, b"BASE1")
-        fields = [(n, face if n == 7 else background if n == 8 else group if n == 33 else v) for n, v in fields]
-        changed.append((encode(fields), card))
+        usual = dict(fields).get(27, b"").decode()
+        front = (ICON_FRONT if background == b"ICON" else TIER_FRONTS.get(usual, usual)).encode()
+        fields = [(n, face if n == 7 else background if n == 8 else front if n == 27 else
+                   group if n == 33 else v) for n, v in fields]
+        if face and 7 not in dict(fields):                      # some cards list no face version
+            at = next(i for i, (n, _) in enumerate(fields) if n == 8)
+            fields.insert(at, (7, face))
+        return encode(fields)
+
+    def redesigned(data: bytes, ident: int) -> bytes:
+        """A master definition under another id."""
+        fields = rpc.decode(data)[0]
+        changes = {1: ident, 2: MASTER}
+        missing = [(n, value) for n, value in changes.items() if n not in dict(fields)]
+        return encode([(n, changes.get(n, v)) for n, v in fields] + missing)
+
+    changed, trained = [], {}               # {new id: (the card's id, data)}
+    for card, kind, tags, position, data, team, rating in rows:
+        changed.append((designed(card, kind, tags, data, team, rating), card))
+        if team == ICONS and kind == ELITE and rating < MASTER_RATING and (ident := squad.tier_id(card)):
+            trained[ident] = card, redesigned(designed(card, kind, tags, data, team, MASTER_RATING), ident)
     db.executemany("UPDATE playerCards SET data = ? WHERE id = ?", changed)
+    # Only the design is of the higher tier; the rating stays the card's own, which
+    # training adds to.
+    columns = [row[1] for row in db.execute("PRAGMA table_info(playerCards)")]
+    for ident, (card, data) in trained.items():
+        record = dict(zip(columns, db.execute("SELECT * FROM playerCards WHERE id = ?", (card,)).fetchone()))
+        record |= {"id": ident, "cardType": MASTER, "data": data}
+        db.execute(f"INSERT INTO playerCards VALUES ({', '.join('?' * len(columns))})",
+                   [record[name] for name in columns])
     db.commit()
     db.close()
     return path.read_bytes()
+
+
+def inset_button(path: Path) -> bytes:
+    """The quiet button's picture with the margin the other buttons' pictures have
+    (that of darkbutton_NEUTRAL_DISABLED). 13.0 stretches it over the whole button,
+    and the 2018 one reaches its edges: Cancel stood much larger than Confirm. The
+    corners are kept and only the middle is shortened, as the client slices it."""
+    art = Image.open(path).convert("RGBA")
+    width, height = art.size
+    left, top, right, bottom, corner = 4, 6, 4, 6, 8
+    small = Image.new("RGBA", art.size)
+
+    def spans(length, before, after):
+        """[(from, to)] in the old and new picture: first corner, middle, last."""
+        new = length - before - after
+        return [((0, corner), (before, before + corner)),
+                ((corner, length - corner), (before + corner, before + new - corner)),
+                ((length - corner, length), (before + new - corner, before + new))]
+
+    for (x0, x1), (u0, u1) in spans(width, left, right):
+        for (y0, y1), (v0, v1) in spans(height, top, bottom):
+            small.paste(art.crop((x0, y0, x1, y1)).resize((u1 - u0, v1 - v0), Image.NEAREST), (u0, v0))
+    out = io.BytesIO()
+    small.save(out, "PNG")
+    return out.getvalue()
 
 
 def originals(names, apk):
@@ -408,6 +642,13 @@ def originals(names, apk):
     for name, stand_in in STAND_INS.items():
         if name not in listed and stand_in in listed:
             listed[name] = listed[stand_in]
+    # 13.0 spells some model and texture names with one more field, or another
+    # id, than the 2018 list: the file it means is the one with the shorter name.
+    for name in names - listed.keys():
+        for pattern, older in NEWER_NAMES:
+            if (m := re.fullmatch(pattern, name)) and (target := m.expand(older)) in listed:
+                listed[name] = listed[target]
+                break
     # 13.0 runs Lua 5.3; the 2018 render scripts are Lua 5.1 bytecode, which it
     # cannot load. It gets the newer game's scripts instead (donor_sources).
     if GAME == 13:
@@ -423,7 +664,7 @@ def originals(names, apk):
         replaced["db_EN_US"] = add_strings(plain[locked["db_EN_US"]], apk["db_EN_US"])
     for name, change in (("mainmenu_MAINMENU", retail_menu), ("proto_HUB_CONFIG", hub_config),
                          ("xml_REWARDS_PREVIEW", rewards_preview),
-                         ("xml_MATCH_START_OVERLAY_FLOW_CONFIG", start_flows)):
+                         ("xml_MATCH_START_OVERLAY_FLOW_CONFIG", start_flows), (club.LOGOS, logo_config)):
         if name in names & listed.keys():
             replaced[name] = change((original.FILES / listed[name][0]).read_bytes())
     if GAME == 13:                              # the drills' scripts, for Lua 5.3
@@ -438,6 +679,8 @@ def originals(names, apk):
                 data = (original.FILES / listed[name][0]).read_bytes()
                 if (fixed := drill_scripts.repair(name, data, library)) != data:
                     replaced[name] = fixed
+    if GAME == 13 and "darkbutton_BTN_BG_SMALL" in names & listed.keys():
+        replaced["darkbutton_BTN_BG_SMALL"] = inset_button(original.FILES / listed["darkbutton_BTN_BG_SMALL"][0])
     if "proto_SEASONS" in names & listed.keys():
         replaced["proto_SEASONS"] = seasons(original.FILES / listed["proto_SEASONS"][0])
     # 13.0 reads players from db_PLAYER_BASE (program cards from db_PLAYER_PROGRAM,
@@ -558,6 +801,39 @@ def donor_sources(wanted):
     return out
 
 
+GOLD = (255, 226, 128), (212, 160, 40)  # the joker hat, top to bottom
+
+
+def wildcard_icon() -> dict:
+    """{"icon_ICONWILDCARD": the joker hat that stands where an Icon's crests would
+    in the chemistry view}. The 2018 content does not hold it; the newer game's
+    cache has the hat on its silver Trickster badge, which it is cut out of and
+    gilded."""
+    archive = ROOT / "ref27" / "cache_fcm.tar"
+    if not archive.is_file():
+        return {}
+    with tarfile.open(archive) as t:
+        index = json.load(t.extractfile("cache_fcm/resources.cache"))["files"]
+        ident = next((r["i"] for r in index if r["n"] == "playstyle_128_PLAYSTYLE_TRICKSTER_1"), None)
+        if not ident:
+            return {}
+        badge = Image.open(io.BytesIO(t.extractfile("cache_fcm/" + ident).read())).convert("RGBA")
+    # The hat is the dark part of the light badge, well inside its (also dark) rim.
+    inside = badge.getchannel("A").filter(ImageFilter.MinFilter(15))
+    shape = badge.convert("L").point(lambda light: max(0, min(255, (125 - light) * 5)))
+    hat = (25, 16, 105, 74)
+    badge, shape = badge.crop(hat), ImageChops.multiply(shape.crop(hat), inside.crop(hat))
+    side = max(badge.size) + 4
+    image = Image.new("RGBA", (side, side), (*GOLD[1], 0))
+    ramp = Image.linear_gradient("L").resize(badge.size)        # 0 at the top, 255 below
+    gold = Image.composite(Image.new("RGB", badge.size, GOLD[1]), Image.new("RGB", badge.size, GOLD[0]), ramp)
+    gold.putalpha(shape)
+    image.paste(gold, ((side - badge.width) // 2, (side - badge.height) // 2))
+    out = io.BytesIO()
+    image.resize((64, 64), Image.LANCZOS).save(out, "PNG")
+    return {"icon_ICONWILDCARD": out.getvalue()}
+
+
 def add_config_sections(data: bytes) -> bytes:
     """Insert the sections this client needs into a newer xml_SYSTEM_CONFIG."""
     extra = (ROOT / "content" / "system_config_additions.xml").read_text()
@@ -593,7 +869,33 @@ def probe_art(name):
     return png(32, 32, (int(r * 255), int(g * 255), int(b * 255), 255))
 
 
-PORTRAIT = re.compile(r"players_\d+_p\d+(_AS)?$")    # a player card's picture
+PORTRAIT = re.compile(r"players_\d+_p\d+(_AS|_ICON[12])?$")    # a player card's picture
+
+
+ICON_WINDOW = (61, 18, 200, 173)        # the photograph in a 256 x 256 Icon card picture
+
+
+def elite_icons(found: dict) -> dict:
+    """Red Icon cards for the Icons the site has only the master picture of (Shearer
+    and Gerrard among them): another Icon's red card, with this one's photograph
+    from the master picture in its window."""
+    red = sorted(name for name in found if name.endswith("_ICON1"))
+    if not red:
+        return {}
+
+    def open_picture(name):
+        return Image.open(io.BytesIO(found[name])).convert("RGBA")
+
+    frame, made = open_picture(red[0]), {}
+    for name in found:
+        wanted = name.removesuffix("_ICON2") + "_ICON1"
+        if not name.endswith("_ICON2") or wanted in found:
+            continue
+        card, out = frame.copy(), io.BytesIO()
+        card.paste(open_picture(name).crop(ICON_WINDOW), ICON_WINDOW[:2])
+        card.save(out, "PNG")
+        made[wanted] = out.getvalue()
+    return made
 
 
 def portraits():
@@ -601,8 +903,10 @@ def portraits():
     original content list has none."""
     folder = ROOT / "work" / "portraits"
     found = {p.name: p.read_bytes() for p in folder.glob("*") if PORTRAIT.match(p.name)}
+    found.update(elite_icons(found))
     if GAME == 13:          # the FIFA 20 engine asks for the same cards as players_20_...
         found.update({name.replace("players_19_", "players_20_"): data for name, data in found.items()})
+    found["backgrounds_ICON"] = png(256, 256, (0, 0, 0, 0))     # behind an Icon's picture
     return found
 
 
@@ -657,12 +961,18 @@ def main():
         for m in re.finditer(r"FM19\s*: res (\S+)", Path(log).read_text(errors="replace")):
             names.add(SUFFIX.sub("", m[1]))
     apk = apk_sources()
-    art, drawn = art_sources(), draw_ui.images()
+    art, drawn = art_sources(), draw_ui.images() | wildcard_icon()
     faces = portraits()
     # The splash screen needs the APK's first; artwork of our own is listed even
     # before a trace has seen the client ask for it.
     names |= apk.keys() | art.keys() | drawn.keys() | faces.keys() | {"component_SEASONAL"}    # named in our config
     names |= {"proto_SEASONS", "xml_REWARDS_PREVIEW"}    # rewritten
+    names |= store_art()
+    names |= {picture for offer in store.offers() for picture in (offer.tile, offer.art)}
+    fronts = icon_fronts() | tier_fronts()
+    names |= fronts.keys()
+    if GAME == 13:      # a player's shared character data is asked for by an id this game made up
+        names |= {f"charactercmn_CHARACTERCMN_{n}_0_ANDROID" for n in range(1, 400)}
     listing.write_text("\n".join(sorted(names)) + "\n")
     # Files written for this project (content/, in git) and local ones (work/).
     # Later folders win: content/<game>/ overrides content/ for one version.
@@ -672,6 +982,11 @@ def main():
     for key, data in list(custom.items()):      # same files under 13.0's version tag
         custom.setdefault(re.sub(r"_V6$", "_V1", re.sub(r"^v6_", "v1_", key)), data)
     lines, replaced, covered = originals(names, apk)
+    replaced.update(fronts)
+    tiles = store_tiles()
+    names |= tiles.keys()
+    replaced.update(tiles)
+    lines = [line for line in lines if line.partition("\t")[0] not in tiles]   # not the mirror's file
     if GAME == 13:
         names |= {"db_REWARDS_PREVIEW", "db_CARDPACKS_TEXT_CONFIG"} | {pack.image for pack in used_packs()}
         replaced["db_REWARDS_PREVIEW"] = rewards_database()

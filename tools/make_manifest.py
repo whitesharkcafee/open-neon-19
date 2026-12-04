@@ -5,7 +5,8 @@
 
 Each line of names.txt is "name" or "name<TAB>source file". A name with a source
 file is published with its real length and CRC (the file is copied to
-server/content/<game>/res/<name>); a bare name is a placeholder, so that a request for
+server/content/<game>/res/<name>, and listed as res/v<crc>/<name>: the client
+fetches a file again only when its address changes); a bare name is a placeholder, so that a request for
 server/content/<game>/res/<name> in the log reveals that the game wants it.
 """
 import json
@@ -49,11 +50,13 @@ def main():
                 rows.append((name, "cdn/" + src, int(length), int(crc)))
                 continue
             length = crc = 1
+            src = "res/" + name
             if source:
                 data = Path(source).read_bytes()
                 shutil.copyfile(source, folder / "res" / name)
                 length, crc = len(data), zlib.crc32(data)
-            rows.append((name, "res/" + name, length, crc))
+                src = f"res/v{crc:08x}/{name}"     # the server drops the version
+            rows.append((name, src, length, crc))
     db_path = folder / "manifest.tmp"
     db_path.unlink(missing_ok=True)
     db = sqlite3.connect(db_path)

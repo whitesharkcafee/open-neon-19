@@ -128,7 +128,6 @@ def patch_skip_engine_load(data: bytearray):
 NIS_PLAYBACK = 0x934D30
 MENU_RETURNS = {
     NIS_PLAYBACK: (0xD101C3FF, "SetAllowedNISPlayback"),
-    0x25138A4: (0xD10243FF, "store data reply"),             # crashes on an empty one
 }
 
 
@@ -231,6 +230,14 @@ DRILL_SIDE = 0x3954854         # and w1, w20, #1  ->  eor w1, w20, #1
 # won drill restarts for ever. Ignore that switch where the attempt is judged: a win
 # ends the drill, anything else still repeats it.
 DRILL_ENDS = 0x1D3F350         # cbnz w11, <repeat>
+# A drill runs in engine mode 6 (VS Attack), whose rules time out the defender's
+# possession a second after the opponent touches the ball: out of play, then a
+# reposition. That restarted the defending drill (the only one the opponent starts
+# with the ball) every couple of seconds. In a drill these rules call nothing.
+VSA_CALLS = (0x1DE9DDC, 0x1DEA360, 0x1DEA690)   # each sends the time-out and OutOfPlay
+VSA_CALL_OLD = 0xD10143FF       # their first instruction: sub sp, sp, #0x50
+DRILL_SERVICE = 0x4B108A8       # points to a pointer to the drill service
+DRILL_LOADED = 0x21670          # the service's "a drill script is loaded"
 # gameplay_setCurrentGameMode turns the menus' mode into the engine's. Only engine
 # modes 5 and 6 start with a drill file; Kick-Off's event runs in menu mode 2, so
 # that one is made engine mode 6, in place of menu mode 1 (until the menus can be
@@ -238,13 +245,159 @@ DRILL_ENDS = 0x1D3F350         # cbnz w11, <repeat>
 # for those modes instead of the match state's drill: skip that.
 DRILL_MODE = 0x9A5CD8          # cmp w0, #1
 DRILL_NAME, DRILL_FROM_STATE = 0x9BCE4C, 0x9BCF5C     # the mode test after the first
+# That makes every match of the event a drill. So as gameplay_updateMatchState has
+# read the match state's drill block ([sp, #0x28]), set the engine mode by it: 6 with
+# a drill, else what the menus' mode 2 gives unpatched (-1).
+MATCH_MODE = 0x9BCE38           # ldr x8, [x19]
+MATCH_MODE_OLD = 0xF9400268
+
+
+# A claimed reward node: CampaignService._onRewardsClaimed closes the node's panel
+# and leaves the map as it was. Before that, have it fetch the map again, as claiming
+# an objective's reward does (updateChaptersAndStanzas, which asks only once for a
+# campaign unless the one it last asked for, at +0x168, is forgotten).
+CLAIM_CLOSE = 0x24DAB2C         # bl CampaignService.stanzaSummary
+STANZA_SUMMARY = 0x24D38B4
+UPDATE_STANZAS = 0x24D1608
+
+
+# A trained card: PlayerLevelingService._onTrainCardComplete loads the roster again
+# but not the user, so the coins and Training XP shown stay as they were, and the
+# game offers training the manager can no longer pay for. Have it load the user too.
+TRAINED = 0x265A8D4             # mov w22, #1, once the roster is asked for
+TRAINED_OLD = 0x320003F6
+
+
+# A card the app already holds is only given its new record (PlayerUserCard.
+# refreshPlayerCard): the definition, and with it the design, stays the one it was made
+# with, and what shows the card keeps its pictures as long as it is the same card. A
+# card trained into a higher tier (see server/squad.py) so kept its old look until a
+# restart. Where the record names another definition than the card's, have a new card made of it
+# instead, as for one not held yet; the roster drops the old one of the same number.
+# At each place that updates a card: the branch taken when there is none, where the
+# card and the new record are then, and where the two ways go on.
+REDEFINED = {
+    # UserService, the roster loaded: the cards in a lineup, then all of them
+    0x27A9480: (0x360002C0, 0x36000000, 24, 0xAA1703EA, 0x27A94D8),     # tbz w0, #0; x24; mov x10, x23
+    0x27A9944: (0xB4000236, 0xB4000016, 22, 0xAA1703EA, 0x27A9988),     # cbz x22; x22; mov x10, x23
+    # the card training replies with
+    0x275A5C0: (0xB4000120, 0xB4000000, 0, 0xF94037EA, 0x275A5E4),      # cbz x0; x0; ldr x10, [sp, #0x68]
+}
+
+
+MESH_FLAGS = 0xA38300           # ldrb w9, [x8, #0x1b]: the check of each mesh of a player
+MESH_NAME = 0xA360AC           # add x1, x1, #0x323: x0 is a mesh's name, x22 the player, x25 the mesh
+MESH_NAME_OLD = 0x910C8C21
+BUCKET = 0xA381E0              # ubfx w8, w8, #8, #4: the draw bucket of each part of a player's mesh
+BUCKET_OLD = 0x53082d08
+GEOMETRY = 0xA38218            # str x0, [x24, #0x10]: the geometry of a part, as it goes into a bucket
+GEOMETRY_OLD = 0xf9000b00
+PART_SKIPPED = None             # where a --crash-log build logs the parts left out
+
+
+# Where a player's level of detail is settled, before the model's table of meshes for
+# it is looked up: w28 the level, then w1 for the lookup. Always the best one.
+LOD_SET = 0xA35E70              # mov w1, w28
+LOD_SET_OLD = 0x2A1C03E1
+LOD_ARG = 0xA35E78              # nop
+LOD_ARG_OLD = 0xD503201F
+
+
+def silence_vsa_calls(data: bytearray, entry: int):
+    """At one of those rules' calls: if a drill is loaded, return that nothing was
+    called."""
+    def call(at):
+        def adrp(index, target):                                    # adrp x9, target
+            pages = (target >> 12) - ((at + 4 * index) >> 12)
+            return 0x90000009 | (pages & 3) << 29 | (pages >> 2 & 0x7FFFF) << 5
+
+        go = 10                                                     # index of the way on
+
+        def to_go(index, opcode):                                   # a conditional branch there
+            return opcode | (go - index) << 5
+
+        return struct.pack("<12I",
+            adrp(0, DRILL_SERVICE), 0xF9400129 | (DRILL_SERVICE & 0xFFF) // 8 << 10,    # ldr x9, [x9, service]
+            to_go(2, 0xB4000009), 0xF9400129, to_go(4, 0xB4000009),     # cbz x9; ldr x9, [x9]; cbz x9
+            0x91400129 | (DRILL_LOADED >> 12) << 10,                # add x9, x9, #high, lsl #12
+            0x3940012A | (DRILL_LOADED & 0xFFF) << 10,              # ldrb w10, [x9, #low]
+            to_go(7, 0x3400000A),                                   # cbz w10
+            0x2A1F03E0, 0xD65F03C0,                                 # mov w0, wzr; ret
+            VSA_CALL_OLD, branch(at + 4 * 11, entry + 4))
+
+    at = append_code(data, call)
+    instruction(data, entry, VSA_CALL_OLD, branch(entry, at), "drill VS Attack call")
+
+
+def mode_by_match(data: bytearray):
+    def choose(at):
+        # ldr x9, [sp, #0x28]; mov w1, #6; cbnz x9, +8; mov w1, #-1; mov x0, x19;
+        # ldr x8, [x19]; ldr x8, [x8, #0x1e8] (set the mode); blr x8; replaced; b back
+        return struct.pack("<10I", 0xF94017E9, 0x528000C1, 0xB5000049, 0x12800001, 0xAA1303E0,
+                           0xF9400268, 0xF940F508, 0xD63F0100, MATCH_MODE_OLD,
+                           branch(at + 36, MATCH_MODE + 4))
+
+    at = append_code(data, choose)
+    instruction(data, MATCH_MODE, MATCH_MODE_OLD, branch(MATCH_MODE, at), "mode by match")
+
+
+def map_after_claim(data: bytearray):
+    def refresh(at):
+        # stp x29, x30, [sp, #-48]!; stp x0, x1, [sp, #16]; str x2, [sp, #32];
+        # str wzr, [x0, #0x168]; bl update; ldp x0, x1; ldr x2; ldp x29, x30; b summary
+        return struct.pack("<9I", 0xA9BD7BFD, 0xA90107E0, 0xF90013E2, 0xB901681F,
+                           branch(at + 16, UPDATE_STANZAS, link=True), 0xA94107E0, 0xF94013E2,
+                           0xA8C37BFD, branch(at + 32, STANZA_SUMMARY))
+
+    at = append_code(data, refresh)
+    instruction(data, CLAIM_CLOSE, branch(CLAIM_CLOSE, STANZA_SUMMARY, link=True),
+                branch(CLAIM_CLOSE, at, link=True), "map after claim")
+
+
+def user_after_training(data: bytearray):
+    def reload(at):
+        # x19 the service, its +0x10 the user service (interface 0xebca3504, whose
+        # method at +0x310 loads the user, as after a claimed reward):
+        # stp x29, x30, [sp, #-0x30]!; ldr x0, [x19, #0x10]; str x0, [sp, #0x10]; mov w1, #0x3504
+        # movk w1, #0xebca, lsl #16; ldr x8, [x0]; ldr x8, [x8, #0x78]; blr x8
+        # ldr x8, [x0, #0x318]; ldr x9, [x0, #0x310]; ldr x0, [sp, #0x10]; add x0, x0, x8, asr #1
+        # tbz w8, #0, 1f; ldr x8, [x0]; ldr x9, [x8, x9]; 1: str xzr, [sp, #0x18]
+        # strh wzr, [sp, #0x20]; add x1, sp, #0x18; add x2, sp, #0x20; add x8, sp, #0x28
+        # blr x9; ldp x29, x30, [sp], #0x30; mov w22, #1; ret
+        return struct.pack("<24I",
+                           0xA9BD7BFD, 0xF9400A60, 0xF9000BE0, 0x5286A081, 0x72BD7941, 0xF9400008,
+                           0xF9403D08, 0xD63F0100, 0xF9418C08, 0xF9418809, 0xF9400BE0, 0x8B880400,
+                           0x36000068, 0xF9400008, 0xF8696909, 0xF9000FFF, 0x790043FF, 0x910063E1,
+                           0x910083E2, 0x9100A3E8, 0xD63F0120, 0xA8C37BFD, 0x52800036, 0xD65F03C0)
+
+    at = append_code(data, reload)
+    instruction(data, TRAINED, TRAINED_OLD, branch(TRAINED, at, link=True), "user after training")
+
+
+def design_after_training(data: bytearray):
+    for site, (old, test, card, record, new) in REDEFINED.items():
+        def check(at):
+            # the site's own test, to 2f; ldr x9, [card, #0x90] (its definition); cbz x9, 1f; x10 the new record
+            # ldr w9, [x9, #8] (id); ldr w10, [x10, #0xc] (cardDefId); cmp w9, w10; b.ne 2f
+            # 1: b on; 2: b make a new card
+            return struct.pack("<10I", test | 9 << 5, 0xF9404809 | card << 5, 0xB40000C9, record,
+                               0xB9400929, 0xB9400D4A, 0x6B0A013F, 0x54000041,
+                               branch(at + 32, site + 4), branch(at + 36, new))
+
+        at = append_code(data, check)
+        instruction(data, site, old, branch(site, at), "design after training")
 
 
 def patch_engine_data(data: bytearray):
+    instruction(data, LOD_SET, LOD_SET_OLD, 0x2A1F03FC, "player level of detail")       # mov w28, wzr
+    instruction(data, LOD_ARG, LOD_ARG_OLD, 0x2A1F03E1, "player level of detail (lookup)")   # mov w1, wzr
     instruction(data, DRILL_MODE, 0x7100041F, 0x7100081F, "drill mode")
     instruction(data, DRILL_SIDE, 0x12000281, 0x52000281, "drill side")
     instruction(data, DRILL_ENDS, 0x3500090b, 0xD503201F, "drill ending")
+    for entry in VSA_CALLS:
+        silence_vsa_calls(data, entry)
     instruction(data, DRILL_NAME, 0xF9400268, branch(DRILL_NAME, DRILL_FROM_STATE), "drill name")
+    mode_by_match(data)
     def cull(at):
         # A heap pointer is 0x7_________; anything else, or an absurd count, is
         # unfilled: lsr x9, x1, #36; cmp w9, #7; b.ne skip; lsr w9, w2, #16;
@@ -268,7 +421,7 @@ def patch_engine_data(data: bytearray):
     def part(at):
         # ldr x23, [x22]; ldr x10, [x22, #8]; cbz x23, +12; cbz x10, +8; b back; b next
         return struct.pack("<6I", PLAYER_PART_OLD, 0xF94006CA, 0xB4000077, 0xB400004A,
-                           branch(at + 16, PLAYER_PART + 4), branch(at + 20, PLAYER_PART_NEXT))
+                           branch(at + 16, PLAYER_PART + 4), branch(at + 20, PART_SKIPPED or PLAYER_PART_NEXT))
 
     at = append_code(data, part)
     instruction(data, PLAYER_PART, PLAYER_PART_OLD, branch(PLAYER_PART, at), "player part")
@@ -306,6 +459,9 @@ def patch_engine_data(data: bytearray):
 
 
 def patch_menu(data: bytearray, skip_engine: bool):
+    map_after_claim(data)
+    user_after_training(data)
+    design_after_training(data)
     for at in PACK_LOOKUPS:
         instruction(data, at, 0xD63F0120, STORE_NONE, "shop pack lookup")
     for at, (old, name) in MENU_RETURNS.items():
@@ -371,7 +527,8 @@ TEXT = (0x7C2F70, 0x7C2F70 + 0x340B740)     # .text
 
 # The graphics calls tools/crashlog.c watches: name -> PLT entry.
 WATCHED = {"eglSwapBuffers": 0x7C1FA0, "glBindFramebuffer": 0x7C2070, "glClear": 0x7C20E0,
-           "glDrawArrays": 0x7C2220, "glDrawElements": 0x7C2230, "glViewport": 0x7C2570}
+           "glDrawArrays": 0x7C2220, "glDrawElements": 0x7C2230, "glViewport": 0x7C2570,
+           "glCompileShader": 0x7C2130, "glLinkProgram": 0x7C2390}
 GET_PROC = 0x7C1FC0            # eglGetProcAddress
 
 
@@ -417,7 +574,7 @@ def patch_crash_log(data: bytearray):
                        stadium_resume=STADIUM_NEW + 4,
                        stadium_end_resume=STADIUM_END + 4,
                        stadium_made_resume=STADIUM_MADE + 4,
-                       package_resume=PACKAGE_OPENED + 4,
+                       package_resume=PACKAGE_OPENED + 4, mesh_resume=MESH_FLAGS + 4, name_resume=MESH_NAME + 4, geometry_resume=GEOMETRY + 4, part_next=PLAYER_PART_NEXT,
                        bigfile_name=BIG_FILE_NAME, gl_stats=stats, **WATCHED, eglGetProcAddress=GET_PROC,
                        bigfile_path=BIG_FILE_PATH, open_resume=AFTER_OPEN + 4,
                        **{f"{n}_resume": at_ + 4 for n, (at_, _) in DRILL_STEPS.items()})
@@ -432,11 +589,16 @@ def patch_crash_log(data: bytearray):
     at = append_code(data, link)
     symbols = subprocess.run(["llvm-nm", elf], capture_output=True, text=True, check=True).stdout
     address = {line.split()[2]: int(line.split()[0], 16) for line in symbols.splitlines()}
+    global PART_SKIPPED
+    PART_SKIPPED = address["part_skipped_hook"]
     redirect_calls(data, {CRASH_LOG_IMPORTS[n]: address[f"kept_{n}"] for n in ("sigaction", "signal")}
                    | {entry: address[f"watch_{n}"] for n, entry in WATCHED.items()})
     instruction(data, JNI_ONLOAD, JNI_ONLOAD_OLD, branch(JNI_ONLOAD, at), "JNI_OnLoad")
     instruction(data, LUA_THROW, LUA_THROW_OLD, branch(LUA_THROW, address["lua_hook"]), "Lua error log")
     instruction(data, STADIUM_NEW, LUA_THROW_OLD, branch(STADIUM_NEW, address["stadium_hook"]), "stadium log")
+    instruction(data, MESH_FLAGS, 0x39406D09, branch(MESH_FLAGS, address["mesh_hook"]), "player mesh log")
+    instruction(data, MESH_NAME, MESH_NAME_OLD, branch(MESH_NAME, address["name_hook"]), "player mesh name log")
+    instruction(data, GEOMETRY, GEOMETRY_OLD, branch(GEOMETRY, address["geometry_hook"]), "part geometry log")
     instruction(data, STADIUM_END, STADIUM_END_OLD, branch(STADIUM_END, address["stadium_end_hook"]), "stadium end log")
     instruction(data, STADIUM_MADE, STADIUM_MADE_OLD, branch(STADIUM_MADE, address["stadium_made_hook"]), "stadium made log")
     instruction(data, PACKAGE_OPENED, 0xF100001F, branch(PACKAGE_OPENED, address["package_hook"]), "package log")
@@ -461,6 +623,40 @@ MOV_W0_0 = 0x52800000
 # There are no purchases here, so ignore all three.
 STORE_HANDLERS = (0x98B7D0, 0x98B814, 0x98B834)
 STORE_HANDLER_OLD = 0xF81F0FFE  # str x30, [sp, #-0x10]!
+
+
+# ChemistryService.isChemistryUnlocked: asking for its unlock keys did not open
+# chemistry on screen, so answer yes (and keep the answer in _isChemistryUnlocked).
+CHEMISTRY_UNLOCKED = 0x252AFF0
+CHEMISTRY_UNLOCKED_OLD = 0xD101C3FF         # sub sp, sp, #0x70
+CHEMISTRY_YES = (0x52800028, 0x3900E008, 0x52800020, RET)  # mov w8, #1; strb w8, [x0, #0x38]; mov w0, #1; ret
+
+
+# TeamManagement._updateCardData draws a chemistry line between two cards, and
+# follows what each card's chemistry holds without checking: with nothing there for
+# either ([sp, #0x10], [sp, #0x158]) leave the line out.
+CHEMISTRY_LINE = 0x3399698
+CHEMISTRY_LINE_OLD = 0xF941E27B             # ldr x27, [x19, #0x3c0]
+CHEMISTRY_LINE_NEXT = 0x3399970             # where a pair without cards goes
+
+
+def patch_chemistry(data: bytearray):
+    def line(at):
+        # ldr x8, [sp, #0x10]; cbz x8, +20; ldr x8, [sp, #0x158]; cbz x8, +12; b back; b skip
+        return struct.pack("<7I", 0xF9400BE8, 0xB40000A8, 0xF940AFE8, 0xB4000068, CHEMISTRY_LINE_OLD,
+                           branch(at + 20, CHEMISTRY_LINE + 4), branch(at + 24, CHEMISTRY_LINE_NEXT))
+
+    at = append_code(data, line)
+    instruction(data, CHEMISTRY_LINE, CHEMISTRY_LINE_OLD, branch(CHEMISTRY_LINE, at), "chemistry line")
+    instruction(data, CHEMISTRY_UNLOCKED, CHEMISTRY_UNLOCKED_OLD, CHEMISTRY_YES[0], "chemistry unlock")
+    struct.pack_into("<3I", data, CHEMISTRY_UNLOCKED + 4, *CHEMISTRY_YES[1:])
+
+
+# OvrBanner.redraw puts the team chemistry on its flag at one of two heights (121.5
+# or 149 layout units); the lower one centres it.
+CHEMISTRY_NUMBER_Y = 0x2D7BD1C
+CHEMISTRY_NUMBER_Y_OLD = 0xFD479101         # ldr d1, [x8, #0xf20]   (121.5)
+CHEMISTRY_NUMBER_Y_LOW = 0xFD478D01         # ldr d1, [x8, #0xf18]   (149.0)
 
 
 def patch_engine(data: bytes, server: str, trace: bool, skip_engine: bool, bare: bool, crash_log: bool) -> bytes:
@@ -490,6 +686,8 @@ def patch_engine(data: bytes, server: str, trace: bool, skip_engine: bool, bare:
     else:
         patch_engine_data(out)
     patch_menu(out, skip_engine)
+    patch_chemistry(out)
+    instruction(out, CHEMISTRY_NUMBER_Y, CHEMISTRY_NUMBER_Y_OLD, CHEMISTRY_NUMBER_Y_LOW, "chemistry number height")
     if trace:
         patch_trace(out)
     return bytes(out)

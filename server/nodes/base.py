@@ -12,12 +12,16 @@ PREVIEWS = 900000
 class Field:
     """One setting of a node: what the file holds, and how the editor asks for it.
 
-    type    "int" (a whole number, zero or more) or "text"
-    widget  how the editor asks: "" a plain input, or "drill", "goal" and "card",
-            pickers of its own (a picker may also set fields listed as hidden)
+    type    "int" (a whole number, zero or more), "text", or "list" (a pack's
+            contents; the kind checks it)
+    widget  how the editor asks: "" a plain input, or "drill", "goal", "card", "team" and "contents",
+            pickers of its own (a picker may also set fields listed as hidden);
+            "fixture" is a hidden season the editor takes by itself, for a match
     group   neighbouring fields of one group share a row of the form
     hidden  set by a picker, not shown
-    optional  may be left out of the file
+    optional  may be left out of the file (the kind then takes the default)
+    options   for a choice: what each number, from 0, stands for
+    limits    (least, most) a number may be
     """
     key: str
     label: str
@@ -27,6 +31,8 @@ class Field:
     group: str = ""
     hidden: bool = False
     optional: bool = False
+    options: tuple = ()
+    limits: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -60,6 +66,19 @@ class SeasonSpec:
     energy: int
     coins: int
     xp: int
+    # A match sets how it stands at its start; None leaves the released data's.
+    start: object = None        # a MatchStart
+
+
+@dataclass(frozen=True)
+class MatchStart:
+    scenario: int               # the id of the scenario written for the node
+    opponent: int               # team id
+    rating: int                 # the opponent's overall, as the panel shows it
+    home_score: int             # the manager's side
+    away_score: int
+    half: int                   # 0 first, 1 second
+    minutes: int
 
 
 class NodeType:
@@ -70,6 +89,7 @@ class NodeType:
     label = ""                  # what the editor calls it
     icon = "CONE"               # the icon a new node gets
     stanza_type = 1             # the client's stanzaType (campaigns.py)
+    challenge_type = 0          # its season's Challenge.type (seasons.py)
     titled = True               # takes a title and description of its own
     fields: tuple = ()
     unique: tuple = ()          # fields no two nodes of the file may give the same value
@@ -81,8 +101,11 @@ class NodeType:
         for field in self.fields:
             if field.type != "int" or (field.optional and field.key not in node):
                 continue
+            least, most = field.limits or (0, len(field.options) - 1 if field.options else None)
             if not isinstance(node.get(field.key), int) or isinstance(node[field.key], bool) or node[field.key] < 0:
                 found.append(f"{field.key} must be a whole number")
+            elif node[field.key] < least or (most is not None and node[field.key] > most):
+                found.append(f"{field.key} must be from {least} to {most}")
         return found + self.check(node)
 
     def check(self, node: dict) -> list:
@@ -113,6 +136,10 @@ class NodeType:
     def season(self, node: dict):
         """The season of the released data that describes the node, if it plays one."""
         return None
+
+    def value(self, node: dict, key: str):
+        """A setting of the node, or its field's default."""
+        return node[key] if key in node else next(f.default for f in self.fields if f.key == key)
 
     def season_spec(self, node: dict):
         return None

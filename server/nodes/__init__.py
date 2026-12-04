@@ -28,4 +28,4 @@ def kind(node_or_type):
     return KINDS[node_or_type if isinstance(node_or_type, str) else node_or_type["type"]]
 
 
-from . import drill, player, locked  # noqa: E402,F401  (each registers itself)
+from . import drill, player, locked, match, pack  # noqa: E402,F401  (each registers itself)

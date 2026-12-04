@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>FM19 event editor</title>
+<title>FM19 editor</title>
 <style>
   * { box-sizing: border-box }
   body { margin: 0; font: 14px system-ui, sans-serif; background: #0d1117; color: #e6edf3 }
@@ -19,7 +19,7 @@
   button:hover { border-color: #f26a1b }
   button.main { background: #f26a1b; border-color: #f26a1b; color: #fff }
   button:disabled { opacity: .45; cursor: default }
-  main { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 14px; padding: 14px }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 14px; padding: 14px }
   @media (max-width: 900px) { main { grid-template-columns: 1fr } }
   #map { position: relative; width: 100%; overflow: hidden; background: #0b5f6b;
          border-radius: 8px; user-select: none; touch-action: none }
@@ -40,8 +40,38 @@
                   background: #0d1117; color: inherit }
   .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px }
   .row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 14px }
+  .entry { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-top: 4px }
   #found { max-height: 190px; overflow: auto; margin-top: 4px }
   #found button { display: block; width: 100%; text-align: left; margin-top: 2px }
+  header .tabs { margin: 0 8px 0 0 }
+  [hidden] { display: none !important }
+  #shop h2 { font-size: 13px; margin: 0 0 8px; padding: 4px 8px; border-radius: 6px; cursor: pointer; width: fit-content }
+  .shelf { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 18px }
+  .offer { width: 160px; padding: 8px; display: grid; gap: 4px; justify-items: center; align-content: start }
+  .tile { position: relative; width: 142px }
+  .tile img { width: 100%; aspect-ratio: 300 / 476; display: block }
+  .tile div { position: absolute; top: 0; left: 0; right: 0; display: grid; gap: 2px; padding: 6px; font-size: 10px;
+              text-align: center; color: #fff; background: #0008 }
+  #levels { display: grid; gap: 4px }
+  .level { display: grid; gap: 2px; text-align: left; opacity: .7 }
+  .level.own { opacity: 1 }
+  #news { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); align-content: start }
+  .story { display: grid; gap: 4px; padding: 8px; text-align: left; align-content: start }
+  .story img, #pictures img, #banner { width: 100%; aspect-ratio: 680 / 301; display: block }
+  .story.off { opacity: .5 }
+  #pictures { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; max-height: 210px; overflow: auto }
+  #pictures button { padding: 2px }
+  textarea { width: 100%; font: inherit; padding: 5px 8px; border-radius: 6px; border: 1px solid #30363d;
+             background: #0d1117; color: inherit; resize: vertical }
+  #preview { width: 200px; margin: 6px auto }
+  #tiles { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; max-height: 210px; overflow: auto }
+  #tiles button { padding: 2px }
+  #tiles img { width: 100%; aspect-ratio: 300 / 476; display: block }
+  .opening { width: 90px; height: 90px; object-fit: contain; display: block; margin: 6px auto 0 }
+  .ticks { display: grid; grid-template-columns: repeat(3, 1fr) }
+  .tick { display: flex; gap: 6px; margin: 2px 0; color: inherit; font-size: 13px }
+  .gaped { margin-top: 4px }
+  #pool { max-height: 190px; overflow: auto; white-space: pre-wrap; margin-top: 4px; font-size: 12px }
   pre { margin: 0 14px 14px; padding: 10px; background: #161b22; border-radius: 8px; white-space: pre-wrap;
         max-height: 220px; overflow: auto }
   pre.bad { color: #ff7b72 }
@@ -50,15 +80,21 @@
 </head>
 <body>
 <header>
-  <h1>Events</h1>
+  <h1>FM19</h1>
+  <div id="views" class="tabs"></div>
   <select id="event" title="Event"></select>
   <select id="chapter" title="Chapter (map)"></select>
-  <button id="add" class="gap">Add node</button>
-  <button id="save">Save</button>
+  <button id="add">Add node</button>
+  <button id="save" class="gap">Save</button>
   <button id="publish" class="main">Save &amp; publish</button>
 </header>
 <main>
-  <div id="map"></div>
+  <div>
+    <div id="map"></div>
+    <div id="shop" hidden></div>
+    <div id="levels" hidden></div>
+    <div id="news" hidden></div>
+  </div>
   <aside id="form"></aside>
 </main>
 <pre id="log"></pre>
@@ -87,10 +123,13 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
+const described = ([, who, ovr, tradeable, kind]) =>
+  `${ovr}  ${who}  · ${state.player_kinds[kind] ?? kind} · ${tradeable ? "tradeable" : "untradeable"}`;
+
 async function cardName(id) {
   if (!(id in names)) {
-    const [hit] = await api("/players?q=" + id);
-    names[id] = hit ? `${hit[2]} ${hit[1]}` : `card ${id}`;
+    const [hit] = (await api("/players?q=" + id)).cards;
+    names[id] = hit ? described(hit) : `card ${id}`;
   }
   return names[id];
 }
@@ -134,9 +173,12 @@ function drawMap() {
     place(dot, n, "x", "y", line);
     // A card a node shows on the map has its own place (card_x, card_y).
     for (const f of hasWidget(kind, "card") || []) {
+      // An optional picture stands by its node until it is moved.
+      if (f.optional) placeBeside(n, f.key);
       if (!(f.key + "_x" in n)) continue;
       const card = el("div", {className: "card" + (n === selected ? " on" : "")}, "card");
-      cardName(n[f.key]).then(t => card.textContent = t);
+      const shown = n[f.key] ?? n.contents?.find(e => e.card)?.card;
+      if (shown) cardName(shown).then(t => card.textContent = t);
       place(card, n, f.key + "_x", f.key + "_y");
     }
   });
@@ -205,13 +247,125 @@ function useGoal(goal) {
   if (goal) Object.assign(selected, {season: goal.season, scenario: goal.scenario, opponent: goal.opponent ?? 242});
 }
 
+// A match takes any free match season; its opponent stays the one chosen.
+function useFixture() {
+  const goal = state.goals.find(g => g.match && !taken(g.season));
+  if (goal) Object.assign(selected, {season: goal.season, scenario: goal.scenario});
+}
+
+function teamPicker(f) {
+  const n = selected;
+  const found = el("div", {id: "found"});
+  const search = el("input", {type: "search", placeholder: "Search by team name"});
+  const current = el("div", {textContent: "…"});
+  const teams = api("/teams");
+  teams.then(list => current.textContent = list.find(([id]) => id === n[f.key])?.[1] ?? `team ${n[f.key]}`);
+  search.oninput = async () => {
+    const wanted = search.value.trim().toLowerCase();
+    const list = (await teams).filter(([, name]) => wanted.length > 1 && name.toLowerCase().includes(wanted));
+    found.replaceChildren(...list.slice(0, 60).map(([id, name]) => el("button", {
+      textContent: name, onclick: () => { n[f.key] = id; changed(); draw(); }})));
+    if (wanted.length > 1 && !list.length) found.textContent = "No team found.";
+  };
+  return el("div", {}, el("label", {textContent: f.label}), current,
+            el("label", {textContent: "Change it"}), search, found);
+}
+
+// What the filters of the player search are set to, kept from one search to the next.
+const filters = {q: "", kind: "", trade: "", min: "", max: ""};
+
+// Search the cards by name, kind, tradeability and rating. `offer(card)` makes the
+// button for a card found; `all(cards)`, if given, takes every card shown.
+function playerSearch(offer, all) {
+  const found = el("div", {id: "found"}), count = el("label");
+  let timer;
+  const run = () => {
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      const query = new URLSearchParams(Object.entries(filters).filter(([, v]) => v)).toString();
+      const reply = query ? await api("/players?" + query) : {total: 0, cards: []};
+      if (query !== new URLSearchParams(Object.entries(filters).filter(([, v]) => v)).toString()) return;
+      count.textContent = !query ? "Type a name or set a filter."
+        : reply.total > reply.cards.length ? `${reply.total} cards, the best ${reply.cards.length} shown`
+        : `${reply.total} cards`;
+      found.replaceChildren(...reply.cards.map(offer));
+      if (all && reply.cards.length > 1) found.prepend(el("button", {textContent: `Add all ${reply.cards.length} shown`,
+                                                                    onclick: () => all(reply.cards)}));
+    }, 250);
+  };
+  const input = (key, props) => {
+    const box = el("input", {...props, value: filters[key]});
+    box.oninput = () => { filters[key] = box.value; run(); };
+    return box;
+  };
+  const choose = (key, pairs) => {
+    const box = el("select");
+    box.append(...pairs.map(([value, textContent]) => el("option", {value, textContent})));
+    box.value = filters[key];
+    box.onchange = () => { filters[key] = box.value; run(); };
+    return box;
+  };
+  run();
+  return el("div", {},
+    input("q", {type: "search", placeholder: "Player name or card id"}),
+    el("div", {className: "pair gaped"},
+      choose("kind", [["", "Any type"], ...Object.entries(state.player_kinds)]),
+      choose("trade", [["", "Tradeable or not"], ["tradeable", "Tradeable"], ["untradeable", "Untradeable"]])),
+    el("div", {className: "pair gaped"}, input("min", {type: "number", placeholder: "Lowest rating"}),
+       input("max", {type: "number", placeholder: "Highest rating"})),
+    count, found);
+}
+
+// What a pack holds: player cards, and amounts of coins, points and items.
+function contentsPicker(f, n = selected, allowed = () => true) {
+  const list = n[f.key] ??= [];
+  const redraw = () => { changed(); draw(); };
+  const items = api("/items");
+  const held = el("div", {id: "held"});
+  list.forEach((entry, i) => {
+    const name = el("span", {textContent: "…"});
+    if (entry.card) cardName(entry.card).then(t => name.textContent = t);
+    else items.then(all => name.textContent =
+      `${entry.amount.toLocaleString("en")} × ${all.find(([key]) => key === entry.item)?.[1] ?? entry.item}`);
+    held.append(el("div", {className: "entry"}, name,
+      el("button", {textContent: "Remove", onclick: () => { list.splice(i, 1); redraw(); }})));
+  });
+  if (!list.length) held.textContent = "Nothing yet.";
+  const search = playerSearch(card => el("button", {
+    textContent: described(card), disabled: list.some(e => e.card === card[0]),
+    onclick: () => { list.push({card: card[0]}); names[card[0]] = described(card); redraw(); }}));
+  const choice = el("select");
+  items.then(all => choice.append(...all.filter(([key]) => allowed(key))
+    .map(([key, label]) => el("option", {value: key, textContent: label}))));
+  const amount = el("input", {type: "number", min: 1, value: 1});
+  const add = el("button", {textContent: "Add", onclick: () => {
+    const count = Math.max(1, Math.round(Number(amount.value) || 1));
+    const same = list.find(e => e.item === choice.value);
+    if (same) same.amount += count; else list.push({item: choice.value, amount: count});
+    redraw();
+  }});
+  return el("div", {}, el("label", {textContent: f.label}), held,
+            el("label", {textContent: "Add a player"}), search,
+            el("label", {textContent: "Add coins, points or Training XP"}), choice,
+            el("label", {textContent: "How many"}), el("div", {className: "pair"}, amount, add));
+}
+
+// A setting that is one of a list: the file holds its position.
+function choicePicker(f) {
+  const n = selected, input = el("select");
+  input.append(...f.options.map((text, i) => el("option", {value: i, textContent: text})));
+  input.value = n[f.key];
+  input.onchange = () => { n[f.key] = Number(input.value); changed(); };
+  return el("div", {}, el("label", {textContent: f.label}), input);
+}
+
 function goalPicker(f) {
   const n = selected, input = el("select");
   const option = g => el("option", {
     value: `${g.season}/${g.scenario}`, disabled: taken(g.season),
-    textContent: `${g.goal}  (${g.title}, #${g.season})` + (taken(g.season) ? " – used by another node" : "")});
+    textContent: `${g.goal}  (${g.title})` + (taken(g.season) ? " – used by another node" : "")});
   const fitting = state.goals.filter(g => g.drills.includes(n.drill));
-  const others = state.goals.filter(g => !g.drills.includes(n.drill));
+  const others = state.goals.filter(g => !g.match && !g.drills.includes(n.drill));
   if (fitting.length) input.append(el("optgroup", {label: "Made for this drill"}, ...fitting.map(option)));
   input.append(el("optgroup", {label: "Other objectives"}, ...others.map(option)));
   input.value = `${n.season}/${n.scenario}`;
@@ -224,40 +378,33 @@ function goalPicker(f) {
 
 function cardPicker(f) {
   const n = selected;
-  const found = el("div", {id: "found"});
-  const search = el("input", {type: "search", placeholder: "Search by player name or card id"});
   const current = el("div", {textContent: "…"});
-  cardName(n[f.key]).then(t => current.textContent = `${t} (card ${n[f.key]})`);
-  let timer;
-  search.oninput = () => {
-    clearTimeout(timer);
-    timer = setTimeout(async () => {
-      const wanted = search.value;
-      const list = wanted.length > 1 ? await api("/players?q=" + encodeURIComponent(wanted)) : [];
-      if (search.value !== wanted) return;
-      found.replaceChildren(...list.map(([id, name, ovr]) => el("button", {
-        textContent: `${ovr}  ${name}  (${id})`,
-        onclick: () => { n[f.key] = id; names[id] = `${ovr} ${name}`; changed(); draw(); }})));
-      if (wanted.length > 1 && !list.length) found.textContent = "No card found.";
-    }, 250);
-  };
+  if (n[f.key]) cardName(n[f.key]).then(t => current.textContent = `${t} (card ${n[f.key]})`);
+  else current.textContent = "The first player in the pack";
+  const search = playerSearch(card => el("button", {
+    textContent: described(card), onclick: () => { n[f.key] = card[0]; names[card[0]] = described(card); changed(); draw(); }}));
   return el("div", {}, el("label", {textContent: f.label}), current,
-            el("label", {textContent: "Change it"}), search, found);
+            el("label", {textContent: "Change it"}), search);
+}
+
+function placeBeside(n, key) {
+  n[key + "_x"] ??= Math.max(0, n.x - 91);
+  n[key + "_y"] ??= Math.max(0, n.y - 246);
 }
 
 // A node takes up its kind's settings, with their defaults, and drops other kinds'.
 function setType(type) {
   const n = selected, kind = state.kinds.find(k => k.name === type);
   const mine = new Set(kind.fields.map(f => f.key));
+  // An objective suits the kind it was picked for.
+  for (const key of ["season", "scenario", "opponent"]) delete n[key];
   for (const other of state.kinds) for (const f of other.fields) if (!mine.has(f.key)) delete n[f.key];
   n.icon = kind.icon;
   for (const f of kind.fields) {
-    if (f.default !== null && n[f.key] === undefined) n[f.key] = f.default;
+    if (f.default !== null && n[f.key] === undefined) n[f.key] = structuredClone(f.default);
     if (f.widget === "goal" && n[f.key] === undefined) useGoal(freeGoal(n.drill));
-    if (f.widget === "card") {
-      n[f.key + "_x"] ??= Math.max(0, n.x - 90);
-      n[f.key + "_y"] ??= Math.max(0, n.y - 240);
-    }
+    if (f.widget === "fixture") useFixture();
+    if (f.widget === "card") placeBeside(n, f.key);
   }
 }
 
@@ -266,8 +413,12 @@ function kindForm(kind) {
   let row = null, group = "";
   for (const f of kind.fields) {
     if (f.hidden) continue;
+    if (f.optional && f.default !== null) selected[f.key] ??= f.default;
     const widget = f.widget === "drill" ? field(selected, f.label, f.key, {options: state.drills, redraw: d => useGoal(freeGoal(d))})
                  : f.widget === "goal" ? goalPicker(f)
+                 : f.widget === "team" ? teamPicker(f)
+                 : f.widget === "contents" ? contentsPicker(f)
+                 : f.options.length ? choicePicker(f)
                  : f.widget === "card" ? cardPicker(f)
                  : field(selected, f.label, f.key, {number: f.type === "int"});
     if (f.group && row && group === f.group) row.append(widget);
@@ -364,7 +515,342 @@ function drawForm() {
   $("#form").replaceChildren(tabs, ...body);
 }
 
-function draw() { drawChoosers(); drawMap(); drawForm(); }
+// --- the store ---------------------------------------------------------------
+
+let view = ["#store", "#levels", "#news"].includes(location.hash) ? location.hash.slice(1) : "events", category, offer = null, storeTab = "offer";
+const offers = () => state.store.categories.flatMap(c => c.offers);
+const price = o => [o, ...(o.second ? [o.second] : [])]
+  .map(p => `${(p.price || 0).toLocaleString("en")} ${state.currencies[p.currency]}`).join(" or ");
+const art = (name, props = {}) => el("img", {src: "/art/" + name, alt: state.art[name] || state.tiles[name] || name, ...props});
+// A pack as the store shows it: its picture, with the name and description over the top.
+const tileView = (o, props = {}) => el("div", {...props, className: "tile"}, art(o.tile),
+  el("div", {}, el("strong", {textContent: o.title ?? ""}), el("span", {textContent: o.description ?? ""})));
+
+function newOffer() {
+  const used = offers().map(o => o.id);
+  let id = state.first_offer;
+  while (used.includes(id)) id++;
+  return {id, title: "New pack", description: "Three players rated 80 or higher.", tile: Object.keys(state.tiles)[0],
+          art: Object.keys(state.art)[0], currency: "COIN", price: 5000, players: "filter", cards: 3, min_rating: 80};
+}
+
+function addOffer() {
+  offer = newOffer();
+  category.offers.push(offer);
+  storeTab = "offer"; changed(); draw();
+}
+
+function addCategory() {
+  offer = newOffer();
+  category = {id: freeId(state.store.categories.map(c => c.id)), title: "New category", offers: [offer]};
+  state.store.categories.push(category);
+  storeTab = "category"; changed(); draw();
+}
+
+function drawShop() {
+  $("#shop").replaceChildren(...state.store.categories.flatMap(c => [
+    el("h2", {textContent: c.title, className: c === category && storeTab === "category" ? "on" : "",
+              onclick: () => { category = c; offer = c.offers[0]; storeTab = "category"; draw(); }}),
+    el("div", {className: "shelf"}, ...c.offers.map(o => el("button",
+      {className: "offer" + (o === offer && storeTab === "offer" ? " on" : ""),
+       onclick: () => { category = c; offer = o; storeTab = "offer"; draw(); }},
+      tileView(o), el("span", {textContent: price(o)}))))]));
+}
+
+// Buttons that move `item` within `list`, and one that removes it.
+function listButtons(list, item, what, remove) {
+  const i = list.indexOf(item);
+  const move = step => () => { list.splice(i, 1); list.splice(i + step, 0, item); changed(); draw(); };
+  return [el("button", {textContent: "Earlier", disabled: i === 0, onclick: move(-1)}),
+          el("button", {textContent: "Later", disabled: i === list.length - 1, onclick: move(1)}),
+          el("button", {textContent: "Delete " + what, disabled: list.length === 1, onclick: () => {
+            if (!confirm(`Delete ${what} ${item.title}?`)) return;
+            list.splice(i, 1); remove(); changed(); draw();
+          }})];
+}
+
+// A labelled list of [value, text] for one setting of `target`.
+function pick(target, label, key, pairs) {
+  const input = el("select");
+  input.append(...pairs.map(([value, text]) => el("option", {value, textContent: text})));
+  input.value = target[key];
+  input.onchange = () => { target[key] = input.value; changed(); draw(); };
+  return el("div", {}, el("label", {textContent: label}), input);
+}
+
+// The players a pack as set up can give.
+function poolList(o) {
+  const head = el("label", {textContent: "Players it can give"});
+  const list = el("div", {id: "pool", textContent: "…"});
+  api("/pool", {offer: o}).then(({fitting, cards}) => {
+    if (fitting !== null) head.textContent = `Draws from ${cards.length} of the ${fitting} players that fit`;
+    list.textContent = cards.map(described).join("\n") || "None.";
+  }).catch(e => list.textContent = e.message);
+  return el("div", {}, head, list);
+}
+
+// A grid of pictures to pick the store picture from.
+function tilePicker(o) {
+  return el("div", {}, el("label", {textContent: "Picture in the store"}),
+    tileView(o, {id: "preview"}),
+    el("div", {id: "tiles"}, ...Object.entries(state.tiles).map(([name, label]) => el("button",
+      {title: label, className: o.tile === name ? "on" : "", onclick: () => { o.tile = name; changed(); draw(); }},
+      art(name, {loading: "lazy"})))));
+}
+
+// A number that may be left out of the file.
+function optional(target, label, key, hint) {
+  const input = el("input", {type: "number", value: target[key] ?? "", placeholder: hint});
+  input.onchange = () => {
+    if (input.value === "") delete target[key]; else target[key] = Math.round(Number(input.value));
+    changed(); draw();
+  };
+  return el("div", {}, el("label", {textContent: label}), input);
+}
+
+function filterForm(o) {
+  const ticks = Object.entries(state.player_kinds).map(([key, label]) => {
+    const box = el("input", {type: "checkbox", checked: !!o.kinds?.includes(key)});
+    box.onchange = () => {
+      const kinds = Object.keys(state.player_kinds).filter(k => k === key ? box.checked : o.kinds?.includes(k));
+      if (kinds.length) o.kinds = kinds; else delete o.kinds;
+      changed(); draw();
+    };
+    return el("label", {className: "tick"}, box, label);
+  });
+  const trade = el("select");
+  trade.append(...[["", "Tradeable or not"], ["tradeable", "Only tradeable"], ["untradeable", "Only untradeable"]]
+    .map(([value, textContent]) => el("option", {value, textContent})));
+  trade.value = o.trade ?? "";
+  trade.onchange = () => { if (trade.value) o.trade = trade.value; else delete o.trade; changed(); draw(); };
+  return [
+    el("div", {className: "pair"}, field(o, "Lowest rating", "min_rating", {number: true, min: 1}),
+       optional(o, "Highest rating", "max_rating", "no limit")),
+    el("label", {textContent: "Types (none ticked means any)"}), el("div", {className: "ticks"}, ...ticks),
+    el("label", {textContent: "Tradeability"}), trade,
+    optional(o, `Different players to draw from (up to ${state.max_pool})`, "variety", String(state.pool)),
+    poolList(o)];
+}
+
+function chosenForm(o) {
+  const list = o.chosen ??= [];
+  const redraw = () => { changed(); draw(); };
+  const held = el("div", {id: "held"}, ...list.map((card, i) => {
+    const name = el("span", {textContent: "…"});
+    cardName(card).then(t => name.textContent = t);
+    return el("div", {className: "entry"}, name,
+      el("button", {textContent: "Remove", onclick: () => { list.splice(i, 1); redraw(); }}));
+  }));
+  if (!list.length) held.textContent = "None yet.";
+  const add = cards => {
+    for (const card of cards) if (!list.includes(card[0])) { list.push(card[0]); names[card[0]] = described(card); }
+    redraw();
+  };
+  return [el("label", {textContent: `Players it can give (${list.length})`}), held,
+    el("label", {textContent: "Add players"}),
+    playerSearch(card => el("button", {textContent: described(card), disabled: list.includes(card[0]),
+                                       onclick: () => add([card])}), add)];
+}
+
+// Coins, points and items every such pack gives.
+function extrasForm(o) {
+  const list = o.contents ?? [];
+  const items = api("/items");
+  const redraw = () => { if (list.length) o.contents = list; else delete o.contents; changed(); draw(); };
+  const held = el("div", {}, ...list.map((entry, i) => {
+    const name = el("span", {textContent: "…"});
+    items.then(all => name.textContent =
+      `${entry.amount.toLocaleString("en")} × ${all.find(([key]) => key === entry.item)?.[1] ?? entry.item}`);
+    return el("div", {className: "entry"}, name,
+      el("button", {textContent: "Remove", onclick: () => { list.splice(i, 1); redraw(); }}));
+  }));
+  const choice = el("select");
+  items.then(all => choice.append(...all.map(([key, label]) => el("option", {value: key, textContent: label}))));
+  const amount = el("input", {type: "number", min: 1, value: 1});
+  const add = el("button", {textContent: "Add", onclick: () => {
+    const count = Math.max(1, Math.round(Number(amount.value) || 1));
+    const same = list.find(e => e.item === choice.value);
+    if (same) same.amount += count; else list.push({item: choice.value, amount: count});
+    redraw();
+  }});
+  return [el("label", {textContent: "Also in every pack: coins, points, gems, Training XP"}), held, choice,
+          el("div", {className: "pair gaped"}, amount, add)];
+}
+
+// The price, and optionally another in a second currency, paid on its own button.
+function priceForm(o) {
+  const all = Object.entries(state.currencies);
+  const first = pick(o, "Paid in", "currency", all);
+  const select = first.querySelector("select");
+  const choose = select.onchange;
+  select.onchange = () => {
+    if (o.second?.currency === select.value) o.second.currency = o.currency;     // the two swap
+    choose();
+  };
+  const other = el("select");
+  other.append(...[["", "Nothing else"], ...all.filter(([key]) => key !== o.currency)]
+    .map(([value, textContent]) => el("option", {value, textContent})));
+  other.value = o.second?.currency ?? "";
+  other.onchange = () => {
+    if (other.value) o.second = {currency: other.value, price: o.second?.price ?? 100}; else delete o.second;
+    changed(); draw();
+  };
+  return [el("div", {className: "pair"}, field(o, "Price", "price", {number: true, min: 1}), first),
+          el("label", {textContent: "Can instead be paid with"}), other,
+          ...(o.second ? [field(o.second, `Price in ${state.currencies[o.second.currency]}`, "price", {number: true, min: 1})] : [])];
+}
+
+function offerForm() {
+  const o = offer;
+  const source = el("select");
+  source.append(...[["filter", "Any player that fits the filters"], ["chosen", "Only players I choose"], ["none", "No players"]]
+    .map(([value, textContent]) => el("option", {value, textContent})));
+  source.value = o.players;
+  source.onchange = () => {
+    o.players = source.value;
+    if (o.players !== "none") o.cards ??= 3;
+    if (o.players === "filter") o.min_rating ??= 80;
+    if (o.players === "chosen") o.chosen ??= [];
+    changed(); draw();
+  };
+  return [el("strong", {textContent: "Pack on sale"}),
+    field(o, "Name", "title"),
+    field(o, "Description", "description"),
+    ...priceForm(o),
+    tilePicker(o),
+    pick(o, "Pack shown while opening", "art", Object.entries(state.art)),
+    art(o.art, {className: "opening"}),
+    el("label", {textContent: "Players it can give"}), source,
+    ...(o.players === "none" ? [] : [field(o, "Players in each pack", "cards", {number: true, min: 1})]),
+    ...(o.players === "filter" ? filterForm(o) : o.players === "chosen" ? chosenForm(o) : []),
+    ...extrasForm(o),
+    el("div", {className: "row"}, el("button", {textContent: "Add pack", onclick: addOffer}),
+       ...listButtons(category.offers, o, "pack", () => offer = category.offers[0]))];
+}
+
+function categoryForm() {
+  return [el("strong", {textContent: "Store category"}),
+    field(category, "Name", "title"),
+    el("div", {className: "row"}, el("button", {textContent: "Add category", onclick: addCategory}),
+       ...listButtons(state.store.categories, category, "category",
+                      () => { category = state.store.categories[0]; offer = category.offers[0]; }))];
+}
+
+function drawShopForm() {
+  const tabs = el("div", {className: "tabs"}, ...[["offer", "Pack"], ["category", "Category"]].map(
+    ([name, label]) => el("button", {textContent: label, className: storeTab === name ? "on" : "",
+                                     onclick: () => { storeTab = name; draw(); }})));
+  $("#form").replaceChildren(tabs, ...(storeTab === "category" ? categoryForm() : offerForm()));
+}
+
+// --- manager levels ----------------------------------------------------------
+
+let level = 0;      // the level being edited; 0 is what every other level gives
+
+function rewardLine(entries) {
+  const line = el("span", {textContent: "…"});
+  api("/items").then(async items => {
+    const parts = await Promise.all(entries.map(async e => e.card ? cardName(e.card)
+      : `${e.amount.toLocaleString("en")} × ${items.find(([key]) => key === e.item)?.[1] ?? e.item}`));
+    line.textContent = parts.join(", ") || "Nothing";
+  });
+  return line;
+}
+
+function drawLevels() {
+  const {every, levels} = state.levels;
+  const row = (number, name, entries, own) => el("button",
+    {className: "level" + (level === number ? " on" : "") + (own ? " own" : ""),
+     onclick: () => { level = number; draw(); }}, el("strong", {textContent: name}), rewardLine(entries));
+  $("#levels").replaceChildren(row(0, "Every level without rewards of its own", every, true),
+    ...state.level_table.filter(([number]) => number > 1).map(([number, xp, cap]) =>
+      row(number, `Level ${number}  ·  ${xp.toLocaleString("en")} XP  ·  ${cap} energy`,
+          levels[number] ?? every, number in levels)));
+}
+
+function drawLevelForm() {
+  const {levels} = state.levels;
+  const items = key => key !== "XP";
+  const title = el("strong", {textContent: level ? `Reaching level ${level}` : "Every other level"});
+  if (!level)
+    return $("#form").replaceChildren(title, contentsPicker({key: "every", label: "Gives"}, state.levels, items));
+  const own = el("input", {type: "checkbox", checked: level in levels});
+  own.onchange = () => {
+    if (own.checked) levels[level] = structuredClone(state.levels.every); else delete levels[level];
+    changed(); draw();
+  };
+  $("#form").replaceChildren(title, el("label", {className: "tick"}, own, "Rewards of its own"),
+    level in levels ? contentsPicker({key: level, label: "Gives"}, levels, items)
+      : el("div", {}, el("label", {textContent: "Gives what every other level does"}), rewardLine(state.levels.every)));
+}
+
+// --- the news ----------------------------------------------------------------
+
+let story = null;       // the item being edited
+const stories = () => state.news.news;
+const now = () => Math.floor(Date.now() / 1000);
+const dated = n => new Date(n.date * 1000).toLocaleString();
+const banner = (name, props = {}) => el("img", {src: "/art/" + name, alt: state.news_pictures[name] || name, ...props});
+
+function addStory() {
+  story = {id: freeId(stories().map(n => n.id)), date: now(), title: "New item", text: "",
+           picture: Object.keys(state.news_pictures)[0], layout: Object.keys(state.news_layouts)[0], opens: "home"};
+  stories().unshift(story); changed(); draw();
+}
+
+function drawNews() {
+  const newest = [...stories()].sort((a, b) => b.date - a.date);
+  $("#news").replaceChildren(...(newest.length ? newest.map(n => el("button",
+    {className: "story" + (n === story ? " on" : "") + (n.hidden ? " off" : ""), onclick: () => { story = n; draw(); }},
+    banner(n.picture), el("strong", {textContent: n.title}),
+    el("span", {textContent: dated(n) + (n.hidden ? " · hidden" : "")}))) : [el("p", {textContent: "No news yet."})]));
+}
+
+function drawStoryForm() {
+  if (!stories().includes(story)) story = stories()[0] ?? null;
+  if (!story) return $("#form").replaceChildren(el("p", {textContent: "Use “Add news” to write the first item."}));
+  const text = el("textarea", {rows: 5, value: story.text ?? ""});
+  text.onchange = () => { story.text = text.value; changed(); draw(); };
+  const opens = {opens: story.opens ?? "home"};
+  const goes = pick(opens, "Button leads to", "opens", Object.entries(state.news_opens));
+  goes.querySelector("select").addEventListener("change", () => { story.opens = opens.opens; });
+  $("#form").replaceChildren(
+    field(story, "Title", "title"),
+    el("div", {}, el("label", {textContent: "Text"}), text),
+    el("div", {}, el("label", {textContent: "Picture"}), banner(story.picture, {id: "banner"}),
+      el("div", {id: "pictures", className: "gaped"}, ...Object.entries(state.news_pictures).map(([name, label]) =>
+        el("button", {title: label, className: story.picture === name ? "on" : "",
+                      onclick: () => { story.picture = name; changed(); draw(); }}, banner(name, {loading: "lazy"}))))),
+    pick(story, "Layout", "layout", Object.entries(state.news_layouts)),
+    field(story, "Words on the button", "button", {hint: "Home"}),
+    goes,
+    field(story, "Hidden (not sent to the game)", "hidden", {checkbox: true}),
+    el("label", {textContent: `Dated ${dated(story)}. The game opens the window for items newer than the last it showed.`}),
+    el("div", {className: "row"},
+      el("button", {textContent: "Show as new again", onclick: () => { story.date = now(); changed(); draw(); }}),
+      el("button", {textContent: "Delete item", onclick: () => {
+        if (!confirm(`Delete the news item ${story.title}?`)) return;
+        stories().splice(stories().indexOf(story), 1); story = null; changed(); draw();
+      }})),
+    el("label", {textContent: "Save & publish, then fully close and reopen the game."}));
+}
+
+const VIEWS = [["events", "Events"], ["store", "Store"], ["levels", "Levels"], ["news", "News"]];
+
+function draw() {
+  $("#views").replaceChildren(...VIEWS.map(([name, label]) =>
+    el("button", {textContent: label, className: view === name ? "on" : "", onclick: () => { view = name; location.hash = name; draw(); }})));
+  $("#event").hidden = $("#chapter").hidden = $("#map").hidden = view !== "events";
+  $("#shop").hidden = view !== "store";
+  $("#levels").hidden = view !== "levels";
+  $("#news").hidden = view !== "news";
+  $("#add").hidden = view === "levels";
+  $("#add").textContent = view === "store" ? "Add pack" : view === "news" ? "Add news" : "Add node";
+  if (view === "store") { drawShop(); drawShopForm(); }
+  else if (view === "levels") { drawLevels(); drawLevelForm(); }
+  else if (view === "news") { drawNews(); drawStoryForm(); }
+  else { drawChoosers(); drawMap(); drawForm(); }
+}
 
 $("#event").onchange = () => {
   ev = state.doc.events.find(e => String(e.id) === $("#event").value);
@@ -393,6 +879,8 @@ function addEvent() {
 }
 
 $("#add").onclick = () => {
+  if (view === "store") return addOffer();
+  if (view === "news") return addStory();
   const last = ch.nodes[ch.nodes.length - 1];
   selected = {id: freeId(allNodes().map(n => n.id), state.won), type: "locked", icon: "MATCH",
               x: Math.min(W() - 40, last.x + 140), y: last.y};
@@ -401,7 +889,7 @@ $("#add").onclick = () => {
 };
 
 async function save() {
-  say((await api("/save", {doc: state.doc})).message);
+  say((await api("/save", {doc: state.doc, store: state.store, levels: state.levels, news: state.news})).message);
   dirty = false;
 }
 $("#save").onclick = () => save().catch(e => say(e.message, true));
@@ -411,7 +899,15 @@ $("#publish").onclick = async () => {
   try {
     await save();
     say("Publishing, this can take a few minutes…");
-    say((await api("/publish", {})).message);
+    const began = Date.now();
+    let running = true;
+    const watch = setInterval(async () => {
+      const {text} = await api("/progress");
+      if (running && text) say(`Publishing, ${Math.round((Date.now() - began) / 1000)} s\n${text}`);
+    }, 1000);
+    const stop = () => { running = false; clearInterval(watch); };
+    const {message} = await api("/publish", {}).finally(stop);
+    say(message);
   } catch (e) { say(e.message, true); }
   button.disabled = false;
 };
@@ -420,7 +916,9 @@ window.onbeforeunload = () => dirty ? true : undefined;
 api("/state").then(s => {
   state = s;
   ev = (state.doc.events.find(e => e.featured)) || state.doc.events[0];
-  ch = ev.chapters[0]; selected = ch.nodes[0]; draw();
+  ch = ev.chapters[0]; selected = ch.nodes[0];
+  category = state.store.categories[0]; offer = category.offers[0];
+  draw();
 }).catch(e => say(e.message, true));
 </script>
 </body>

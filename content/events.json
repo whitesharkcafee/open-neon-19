@@ -8,10 +8,9 @@
       {"id": 2, "type": "player", "icon": "PLAYER", "x": 309, "y": 323, "card": 10223334, "card_x": 218, "card_y": 77},
       {"id": 3, "type": "drill", "icon": "CONE", "x": 464, "y": 321, "drill": "tutorial_dribbling", "season": 9002, "scenario": 133, "opponent": 242, "energy": 1, "coins": 3000, "xp": 3},
       {"id": 4, "type": "drill", "icon": "CONE", "x": 554, "y": 431, "drill": "tutorial_defending", "season": 9003, "scenario": 134, "opponent": 242, "energy": 1, "coins": 3000, "xp": 3},
-      {"id": 5, "type": "player", "icon": "PLAYER", "x": 733, "y": 428, "card": 10236403, "card_x": 642, "card_y": 182},
-      {"id": 6, "type": "drill", "icon": "CONE", "x": 905, "y": 424, "card": 10223334, "card_x": 815, "card_y": 184, "drill": "tutorial_shooting", "season": 9014, "scenario": 126, "opponent": 242, "energy": 1, "coins": 3000, "xp": 3},
-      {"id": 7, "type": "player", "icon": "PLAYER", "x": 1015, "y": 323, "card": 10212194, "card_x": 924, "card_y": 77},
-      {"id": 8, "type": "locked", "icon": "MATCH", "x": 1190, "y": 323}
+      {"id": 5, "type": "pack", "icon": "PLAYER", "x": 733, "y": 428, "contents": [{"card": 19236403}, {"item": "TRAINING_XP_50000", "amount": 1}, {"item": "TRAINING_XP_1000000", "amount": 5}, {"item": "COIN", "amount": 10000000}], "picture_x": 642, "picture_y": 182},
+      {"id": 6, "type": "match", "icon": "MATCH", "x": 903, "y": 428, "energy": 1, "coins": 5000, "xp": 3, "season": 6013, "scenario": 128, "opponent": 357, "rating": 60, "home_score": 3, "away_score": 1, "half": 1, "minutes": 45, "restart": 0, "restart_by": 0, "title": "11 v 11 MATCH", "description": "Play your first match!"},
+      {"id": 7, "type": "player", "icon": "PLAYER", "x": 1015, "y": 323, "card": 10212194, "card_x": 924, "card_y": 77}
      ]}
    ]}
  ]

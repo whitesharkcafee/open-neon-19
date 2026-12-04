@@ -11,7 +11,7 @@ Reply to game/campaign/<name>/chapter/get: UserChapterList
     21 lineColor, 22 glowColor, 23 completedColor, 24 stanzasCompleted,
     25 totalStanzas, 27 progressVisibility}
 Reply to game/campaign/<id>/chapter/<id>/getMega: MegaStanzaList
-    1 stanzaList: UserStanzaList {1 campaignId, 2 campaignName, 4 chapterName,
+    1 stanzaList: UserStanzaList {1 campaignId, 2 campaignName, 3 chapterId, 4 chapterName,
       5 stanzasList}, 2 chapterList: UserChapterList (as above)
     Stanza {1 id, 2 name, 3 version, 5 stanzaType, 8 schedule: Schedule {1 showTime,
     2 startTime, 3 endTime, 4 eventDuration, 6 hideTime}, 9 isVisible, 10 isUnlocked,
@@ -117,7 +117,9 @@ def stanzas(campaign: int, chapter: int) -> bytes:
         return b""
     event, chosen = found
     placed, won = events.placements(chosen), users.won()
-    listing = (rpc.integer(1, event["id"]) + rpc.blob(2, event["name"])
+    # 3 is the chapter's id: without it the client cannot fetch the map again while it
+    # shows it (CampaignService.updateChaptersAndStanzas, after a claim).
+    listing = (rpc.integer(1, event["id"]) + rpc.blob(2, event["name"]) + rpc.integer(3, chosen["id"])
                + rpc.blob(4, events.text_key("chapter", chosen, "title")))
     listing += b"".join(rpc.group(5, stanza(p, won)) for p in placed)
     listing += b"".join(rpc.group(5, component(p, item)) for p in placed for item in p.kind.components(p.node))

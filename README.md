@@ -159,18 +159,41 @@ every field. Edit the file by hand or in the browser:
 tools/event_editor.py      # http://127.0.0.1:8020
 ```
 
-The editor picks an event and a chapter, and edits nodes, chapters and events. The
-server follows a saved file at once. Rewards listed on a node's panel, energy costs,
+The editor picks an event and a chapter, and edits nodes, chapters and events. Its
+Store tab edits what the store sells (`content/store.json`): categories, and packs
+with their name, store picture, opening pack, price (in coins, FIFA Points or gems,
+or either of two, each on its own button), players (filtered, chosen or
+none) and extra items. The server follows a saved file at once. Rewards listed on a node's panel, energy costs,
 texts and card pictures are files the game downloads: "Save & publish" (or
 `tools/gather_content.py --game 13`) rebuilds them, and the game picks them up
 when restarted. Only the shooting drill has been played through so far.
+
+### Manager levels
+
+The XP each level takes and how the energy cap grows are the original game's
+(`xml_XP_LEVEL_CONFIG`; a new manager's cap is 60). Reaching a level raises it,
+shows the game's level-up alert and pays what `content/levels.json` lists, in a
+level-up pack (`server/levels.py`). The rewards are this project's own: the
+editor's Levels tab sets what every level gives and any level's own list. Player
+cards given this way need "Save & publish", as does the level-up pack the first time.
+
+### Training and Icon cards
+
+Cards are trained with Player XP items or benched cards (`server/training.py`). A
+trained card takes the background of its new rating (bronze, silver at 60, gold at
+70, elite at 80, master at 90, dark blue at 100): the card layouts choose it, as they
+choose the colour of the writing (`tier_fronts` in `tools/gather_content.py`). An
+Icon turns master through another definition of it (`squad.shown`).
+Icons draw their whole card as one picture, which `tools/fetch_portraits.py --icons`
+fetches for all of them. Where the content server has only an Icon's master picture,
+`gather_content.py` makes the red elite one from it and another Icon's red card.
 
 How it fits together:
 
 | Part | Holds |
 |---|---|
 | `server/events.py` | the file: loading, lookups (`find`, `locate`, `placements`), checks, saving |
-| `server/nodes/` | one class per kind of node (`drill`, `player`, `locked`): its settings, stanza fields, rewards, what starting or claiming it does |
+| `server/nodes/` | one class per kind of node (`drill`, `match`, `player`, `pack`, `locked`): its settings, stanza fields, rewards, what starting or claiming it does |
 | `server/campaigns.py` | the wire format of campaigns, chapters and maps, for any event |
 | `server/matches.py` | what every match has (`Play`); a kind adds what is its own |
 | `server/packs.py` | the card packs rewards come in |

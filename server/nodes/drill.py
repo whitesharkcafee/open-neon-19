@@ -34,15 +34,18 @@ class DrillPlay(matches.Play):
         drill += b"".join(rpc.integer(10, slot) for slot in self.slots)
         # ScenarioSettings {1 scenarioType, 2 timeRemainingInHalf, 3 restartHalf,
         # 4 homeRestarts, 5 restartType, 6 overtimeFormat}
-        scenario = rpc.blob(1, node["drill"]) + b"".join(
+        # A campaign's match starts with both lineups (PlayCallNode), except one whose
+        # scenarioType is the PlayType "DRILL".
+        scenario = rpc.blob(1, "DRILL") + b"".join(
             rpc.integer(n, v) for n, v in ((2, 0), (3, 0), (4, 1), (5, 0), (6, 0)))
         # A won drill ends the match: MatchState 19 homeScore and 42 result.
         outcome = rpc.integer(19, 1) + rpc.integer(42, matches.HOME_WIN) if result == SUCCESS else b""
         return self.message(node["opponent"], matches.SKILL_GAME, scenario, rpc.group(43, drill), outcome)
 
-    def update(self, progress):
-        if progress is None:
+    def update(self, report):
+        if 4 not in report:                 # no DrillState
             return self.reply()
+        progress = dict(report[4])
         if progress.get(4) == SUCCESS and not self.paid:
             self.paid = True            # the client may report the win again
             self.pay()
@@ -56,6 +59,7 @@ class DrillPlay(matches.Play):
         notifications.queue(notifications.SEASON_MATCH_WON, matches.MATCH, paid)      # the results screen
         notifications.queue(notifications.CAMPAIGN_REWARD, node["id"], paid,
                             pack=packs.get(self.placed.event["pack"]).id, later=True)
+        notifications.level_up(later=True)
 
 
 @register

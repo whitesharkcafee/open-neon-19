@@ -1,0 +1,10 @@
+{
+ "categories": [
+  {"id": 1, "title": "PLAYERS",
+   "offers": [
+    {"id": 850001, "title": "85+ PLAYER PACK", "description": "Three players rated 85 or higher.", "tile": "storetile_TILE_DAYONE", "art": "storepack_PACK_BEGINNER", "currency": "COIN", "price": 1000, "second": {"currency": "CASH", "price": 5}, "players": "filter", "cards": 5, "min_rating": 85, "kinds": ["elite", "master", "icon"], "trade": "tradeable"},
+    {"id": 850002, "title": "ICONS", "description": "Three random icons and XP.", "tile": "storetile_TILE_DAYONE", "art": "storepack_PACK_POTM", "currency": "COIN", "price": 5, "players": "filter", "cards": 5, "min_rating": 80, "second": {"currency": "CASH", "price": 1}, "kinds": ["icon"], "trade": "untradeable", "contents": [{"item": "TRAINING_XP_1000000", "amount": 10}]},
+    {"id": 850003, "title": "COINS", "description": "1 FP = 100m Coins.", "tile": "storetile_TILE_COINS_6", "art": "storepack_PACK_DAYONE", "currency": "CASH", "price": 1, "players": "none", "cards": 3, "min_rating": 80, "contents": [{"item": "COIN", "amount": 100000000}]}
+   ]}
+ ]
+}

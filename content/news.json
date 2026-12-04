@@ -1,0 +1,14 @@
+{
+  "news": [
+    {
+      "id": 1,
+      "date": 1796392472,
+      "title": "PLAY IT BACK",
+      "text": "Welcome back to FIFA Mobile 19! Everything's just as you remember it - skill boosts, chemistry, market, VIP, VSA, H2H, old cards, all of that is finally back, so it's time to...",
+      "picture": "motdbanner_MOTD_GENERIC",
+      "layout": "news_BANNER_WITH_LINK",
+      "button": "PLAY IT BACK",
+      "opens": "home"
+    }
+  ]
+}

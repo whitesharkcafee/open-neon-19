@@ -29,8 +29,6 @@ import users
 START = re.compile(r"season/(\d+)/week/(\d+)/challenge/(\d+)/gameplan/(\d+)/lineup/(\d+)"
                    r"/campaign/(\d+)/chapter/(\d+)/stanza/(\d+)")
 UPDATE = re.compile(r"season/challenge/update/(\d+)/(\d+)/(\d+)")
-# The manager's side wears this team's kits (the released data has none for team 0).
-HOME = 1
 # A skill game: the client shows its drill controls for match type 3 whose
 # settings have mode 1, 2 or 4 (HUDNode._needsSkillGameNodes).
 SKILL_GAME, MODE = 3, int(os.environ.get("FM19_MODE", "2"))
@@ -62,32 +60,38 @@ class Play:
         self.placed, self.season, self.paid = placed, request.season, False
         self.cards = squad.squad()
         side = rpc.integer(1, request.gameplan) + rpc.integer(2, squad.FORMATION) + rpc.integer(3, 0)
-        # The client names a chapter by its position (chapter/0 for the first), and reads
-        # the link back by it: an id here points it at a chapter that is not there and
-        # the engine crashes. So the link repeats what the client asked for.
+        # The client reads the link back by the chapter it asked for: any other number
+        # here points it at a chapter that is not there and the engine crashes. So the
+        # link repeats the request.
         link = (rpc.integer(1, request.campaign) + rpc.integer(2, request.chapter)
                 + rpc.integer(3, request.stanza))
         self.sides = rpc.group(48, side) + rpc.group(49, side) + rpc.group(54, link)
-        ours = squad.lineup(self.cards)      # the opponent borrows it for now
-        self.turn = rpc.integer(1, 1) + rpc.group(6, ours) + rpc.group(7, ours) + rpc.integer(14, 0)
+        ours = squad.lineup(self.cards)
+        theirs = self.opponents()
+        self.turn = (rpc.integer(1, 1) + rpc.group(6, ours)
+                     + rpc.group(7, squad.lineup(theirs) if theirs else ours) + rpc.integer(14, 0))
 
-    def message(self, opponent: int, match_type: int, scenario=b"", extra=b"", outcome=b"") -> bytes:
+    def message(self, opponent: int, match_type: int, scenario=b"", extra=b"", outcome=b"",
+                mode=MODE, half_length=45, half=0, clock=0) -> bytes:
         """The Match: the scenario (MatchState 50) and `extra` (a kind's own state, such
         as the drill's) come between the usual fields and the sides; `outcome` after."""
-        state = rpc.integer(2, 1) + rpc.group(3, rpc.integer(1, 45) + rpc.integer(4, 1) + rpc.integer(19, MODE))
-        for number, value in ((4, users.ACCOUNT), (5, 0), (6, HOME), (7, opponent), (10, 0), (12, 0)):
+        state = rpc.integer(2, 1) + rpc.group(3, rpc.integer(1, half_length) + rpc.integer(4, 1) + rpc.integer(19, mode))
+        for number, value in ((4, users.ACCOUNT), (5, 0), (6, users.team()), (7, opponent), (10, half), (12, clock)):
             state += rpc.integer(number, value)
         state += rpc.group(50, scenario) if scenario else b""
         return (rpc.integer(1, MATCH) + rpc.integer(2, match_type)
                 + rpc.group(3, state + extra + outcome + self.sides)
                 + rpc.group(4, self.turn) + rpc.integer(5, users.ACCOUNT) + rpc.integer(9, 1))
 
+    def opponents(self) -> list:
+        """The other side's cards, as squad.squad() lists ours; empty to borrow ours."""
+        return []
+
     def reply(self) -> bytes:
         raise NotImplementedError
 
-    def update(self, progress):
-        """The reply to a report: the drill state as a dict {field: value}, or None
-        for a report without one."""
+    def update(self, report: dict):
+        """The reply to a report: MatchUpdateInfo as a dict {field: value}."""
         raise NotImplementedError
 
 
@@ -104,8 +108,7 @@ def update(payload: bytes):
     """The match started last, with its progress as the client reports it."""
     if current is None:
         return None
-    progress = dict((f, v) for f, v in rpc.decode(payload)[0] if f == 4).get(4)
-    return current.update(dict(progress) if progress is not None else None)
+    return current.update(dict(rpc.decode(payload)[0]))
 
 
 def just_won(season: int) -> bool:

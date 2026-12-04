@@ -159,6 +159,7 @@ class Handler(BaseHTTPRequestHandler):
             root, wanted = CONTENT, route.removeprefix("static/")
             if mirrored := re.fullmatch(r"\d+/cdn/(.+)", wanted):
                 root, wanted = MIRROR, mirrored[1]
+            wanted = re.sub(r"^(\d+/res)/v[0-9a-f]{8}/", r"\1/", wanted)    # tools/make_manifest.py
             f = (root / wanted).resolve()
             known = f.is_relative_to(root.resolve()) and f.is_file()
             reply = f.read_bytes() if known else b""
