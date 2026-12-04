@@ -1,7 +1,7 @@
 ![the logo](https://i.postimg.cc/L6wyvxxv/openneon.png)
 <div align="center">
   
-![Static Badge](https://img.shields.io/badge/platform-android-blue?style=for-the-badge) ![Static Badge](https://img.shields.io/badge/discord-join_community-blue?style=for-the-badge&logo=discord&link=https%3A%2F%2Fdiscord.gg%2F4bewdEPCf)
+![Static Badge](https://img.shields.io/badge/platform-android-blue?style=for-the-badge)
 
 </div>
 <div align="center">
@@ -25,3 +25,6 @@ tba
 
 # AI DISCLOSURE
 Claude Code was used for this project to recreate, fix bugs and handle all the server-side stuff that EA wrote. I am open about it, however, the events created/edited in this project had changes made by me.
+
+# LICENSE
+This project is using GNU General Public License v3.0 licensing. If you use Open Neon's code or principals, please mention it in project's README.
