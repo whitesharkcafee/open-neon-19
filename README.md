@@ -17,11 +17,12 @@ This project is not affiliated with or endorsed by EA Sports, Fédération Inter
 - Relieve the experience of the first season of Impact Engine again!
 - The whole server-side code, allowing the game to boot and actually play itself.
 - Open Neon uses FIFA MOBILE 20 as a base (although the game targets FM19) to allow new phones to be able to launch the game!
-- Tons of Quality of Life features, not limited to: 60 FPS, wide-screen support, and more!
+- Quality of Life, for example wide screen support
 - Tools to create your own events and maintain your own server!
 
 # HOW TO INSTALL
-tba
+1. Dump FM19 server. As an example, I'm using FM19 Beta, you can get it [here](https://anonfilesnew.com/s/fxJChjTINef)
+2. See INSTALL.MD.
 
 # AI DISCLOSURE
 Claude Code was used for this project to recreate, fix bugs and handle all the server-side stuff that EA wrote. I am open about it, however, the events created/edited in this project had changes made by me.
